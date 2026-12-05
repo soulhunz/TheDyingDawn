@@ -1,0 +1,47 @@
+// The Dying Dawn — dark steampunk / ember theme
+:root {
+  --dawn-gold: #c8892b;
+  --dawn-ember: #d9734f;
+  --dawn-ink: #0e0c0a;
+  --dawn-panel: #1a1612;
+  --dawn-panel-2: #221d17;
+  --dawn-line: rgba(200, 137, 43, 0.22);
+  --dawn-text-dim: rgba(255, 240, 220, 0.62);
+}
+
+body {
+  background: radial-gradient(ellipse at top, #2a1d12 0%, var(--dawn-ink) 60%) fixed;
+  font-family: 'Sarabun', 'Noto Sans Thai', 'Leelawadee UI', Roboto, sans-serif;
+  color: #f3e9dc;
+}
+
+.font-title {
+  font-family: 'Cinzel', 'Trajan Pro', Georgia, 'Noto Serif Thai', serif;
+  letter-spacing: 0.04em;
+}
+
+.text-dim { color: var(--dawn-text-dim); }
+
+.dawn-panel {
+  background: linear-gradient(180deg, var(--dawn-panel-2), var(--dawn-panel));
+  border: 1px solid var(--dawn-line);
+  border-radius: 10px;
+}
+
+.dawn-title-glow {
+  color: #f6c46a;
+  text-shadow: 0 0 18px rgba(246, 150, 60, 0.45), 0 2px 0 #3b220c;
+}
+
+.dawn-divider {
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--dawn-gold), transparent);
+  opacity: 0.5;
+}
+
+.prewrap { white-space: pre-wrap; }
+
+// thin scrollbars for side panels
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: rgba(200, 137, 43, 0.35); border-radius: 4px; }
+::-webkit-scrollbar-track { background: transparent; }

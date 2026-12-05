@@ -1,0 +1,37 @@
+{
+  "name": "the-dying-dawn",
+  "version": "0.1.0",
+  "description": "The Dying Dawn — เกมโต๊ะแนว D&D แบบหลายผู้เล่น จากจักรวาลนิยาย Novel Master",
+  "productName": "The Dying Dawn",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "quasar dev",
+    "dev:electron": "quasar dev -m electron",
+    "server": "node server/standalone.js",
+    "build": "quasar build",
+    "build:electron": "quasar build -m electron",
+    "sync-data": "node scripts/sync-sheet.js",
+    "test": "node --test \"test/*.test.js\"",
+    "postinstall": "quasar prepare --silent"
+  },
+  "dependencies": {
+    "@quasar/extras": "^2.1.0",
+    "papaparse": "^5.7.1",
+    "pinia": "^4.1.0",
+    "quasar": "^2.36.0",
+    "socket.io": "^4.8.4",
+    "socket.io-client": "^4.8.4",
+    "vue": "^3.5.22",
+    "vue-router": "^5.0.6"
+  },
+  "devDependencies": {
+    "@quasar/app-vite": "^3.10.4",
+    "autoprefixer": "^10.4.27",
+    "postcss": "^8.5.8",
+    "sass-embedded": "^1.93.0"
+  },
+  "engines": {
+    "node": ">= 26 || ^24 || ^22.12"
+  }
+}
