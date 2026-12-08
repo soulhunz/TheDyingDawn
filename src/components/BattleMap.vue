@@ -1,4 +1,5 @@
 <template>
+  <div class="map-frame">
   <div ref="mapWrap" class="map-wrap" @wheel.prevent="onZoom">
     <div
       ref="mapSurface" class="map-surface" :class="{ panning: isPanning || areaDrag, 'selecting-area': selectingArea, 'cropped-area': croppedArea }" :style="surfaceStyle"
@@ -74,82 +75,79 @@
     </div>
       <div v-if="selectingArea && areaDraft" class="area-preview" :style="areaPreviewStyle" />
     </div>
-    <div class="zoom-ctl dawn-panel row items-center no-wrap">
+  </div>
+    <Teleport v-if="toolRail" :to="toolRail">
+      <div class="map-controls" role="group" aria-label="เครื่องมือแผนที่">
       <template v-if="selectingArea">
-        <span class="q-px-sm">
+        <span>
           กรอบ {{ areaDraft.cols }} × {{ areaDraft.rows }} ช่อง
           <q-tooltip>ลากในกรอบเพื่อย้ายกรอบ · ลากนอกกรอบเพื่อเลื่อนภาพ · คลิกนอกกรอบเพื่อวาง</q-tooltip>
         </span>
         <q-btn flat dense no-caps size="sm" icon="close" label="ยกเลิก" @click="cancelAreaSelection" />
         <q-btn unelevated dense no-caps size="sm" color="primary" icon="check" label="ยืนยันเขตเล่น" :disable="!areaDraft || Boolean(areaDrag)" @click="confirmArea" />
       </template>
-      <template v-else>
-      <template v-if="isGm">
-        <q-btn v-if="artworkSize" flat dense round icon="my_location" size="sm" aria-label="เลือกเขตเล่นบนภาพ" @click="beginAreaSelection()">
-          <q-tooltip>เลือกเขตเล่นบนภาพ</q-tooltip>
-        </q-btn>
-        <q-btn flat dense no-caps size="sm" icon="palette" :color="terrainMode ? 'primary' : undefined" aria-label="แปรงภูมิประเทศ">
-          <q-tooltip>แปรงภูมิประเทศ</q-tooltip>
-          <q-menu auto-close>
-            <q-list dense style="min-width: 180px">
-              <q-item v-for="(tile, kind) in TERRAIN" :key="kind" clickable :active="terrainMode === kind" @click="selectTerrain(kind)">
-                <q-item-section avatar><span class="terrain-swatch" :style="{ background: tile.color }" /></q-item-section>
-                <q-item-section>{{ tile.label }}</q-item-section>
-              </q-item>
-              <q-item clickable :active="terrainMode === 'erase'" @click="selectTerrain('erase')"><q-item-section>ลบภูมิประเทศ</q-item-section></q-item>
-              <q-item v-if="terrainMode" clickable @click="selectTerrain(null)"><q-item-section>ออกจากแปรง</q-item-section></q-item>
-            </q-list>
-          </q-menu>
-        </q-btn>
-        <q-btn flat dense round size="sm" icon="border_style" :color="wallMode === 'wall' ? 'primary' : undefined" @click="toggleWallMode('wall')">
-          <q-tooltip>วาดกำแพง (คลิกทีละจุด · คลิกขวา/Esc เพื่อจบ)</q-tooltip>
-        </q-btn>
-        <q-btn flat dense round size="sm" icon="sensor_door" :color="wallMode === 'door' ? 'primary' : undefined" @click="toggleWallMode('door')">
-          <q-tooltip>วางประตู (คลิกประตูเพื่อเปิด/ปิด · คลิกขวาเพื่อล็อก)</q-tooltip>
-        </q-btn>
-        <q-btn flat dense round size="sm" icon="layers_clear" :color="wallMode === 'erase' ? 'negative' : undefined" @click="toggleWallMode('erase')">
-          <q-tooltip>ลบกำแพง/ประตู (คลิกที่เส้น)</q-tooltip>
-        </q-btn>
-        <q-btn
-          v-if="lighting.enabled" flat dense round size="sm" :icon="preview ? 'visibility' : 'preview'" :color="preview ? 'amber-5' : undefined"
-          @click="preview = !preview"
-        >
-          <q-tooltip>{{ preview ? 'กลับเป็นมุมมอง GM' : 'ดูแบบผู้เล่น (สิ่งที่ปาร์ตี้มองเห็น)' }}</q-tooltip>
-        </q-btn>
-        <q-separator vertical spaced />
-      </template>
-      <template v-if="isGm && fog.enabled">
-        <q-btn flat dense round size="sm" icon="flashlight_on" :color="fogMode === 'reveal' ? 'primary' : undefined" @click="toggleFogMode('reveal')">
-          <q-tooltip>แปรงเปิดหมอก (ลากบนแผนที่)</q-tooltip>
-        </q-btn>
-        <q-btn flat dense round size="sm" icon="cloud" :color="fogMode === 'hide' ? 'primary' : undefined" @click="toggleFogMode('hide')">
-          <q-tooltip>แปรงปิดหมอก</q-tooltip>
-        </q-btn>
-        <q-separator vertical spaced />
-      </template>
-      <q-btn v-if="isGm && (fog.enabled || terrainMode)" flat dense no-caps size="sm" :label="`${brush}×${brush}`" @click="cycleBrush"><q-tooltip>ขนาดแปรง</q-tooltip></q-btn>
-      <q-btn flat dense round icon="pan_hand" size="sm" :color="panTool ? 'primary' : undefined" aria-label="เครื่องมือเลื่อนแผนที่"
-        :aria-pressed="panTool" @click="togglePanTool"
-      ><q-tooltip>เครื่องมือเลื่อนแผนที่</q-tooltip></q-btn>
-      <q-btn flat dense round icon="grid_on" size="sm" aria-label="พอดีหน้าจอ" @click="fitMap"><q-tooltip>ดูแผนที่ทั้งหมด</q-tooltip></q-btn>
-      <q-btn v-if="activeRegion && !croppedArea" flat dense round icon="gps_fixed" size="sm" aria-label="กลับไปพื้นที่เล่น" @click="focusRegion">
-        <q-tooltip>กลับไป {{ activeRegion.label }}</q-tooltip>
-      </q-btn>
-      <q-btn flat dense round icon="remove" size="sm" aria-label="ซูมออก" :disable="cell <= MIN_CELL" @click="cell = zoomSize(-1, 6)" />
-      <q-btn flat dense round icon="add" size="sm" aria-label="ซูมเข้า" :disable="cell >= 96" @click="cell = zoomSize(1, 6)" />
-      </template>
-    </div>
+        <template v-else>
+            <template v-if="isGm">
+              <q-btn v-if="artworkSize" flat dense round icon="my_location" size="sm" aria-label="เลือกเขตเล่นบนภาพ" @click="beginAreaSelection()">
+                <q-tooltip>เลือกเขตเล่นบนภาพ</q-tooltip>
+              </q-btn>
+              <q-btn flat dense no-caps size="sm" icon="palette" :color="terrainMode ? 'primary' : undefined" aria-label="แปรงภูมิประเทศ">
+                <q-tooltip>แปรงภูมิประเทศ</q-tooltip>
+                <q-menu auto-close anchor="center left" self="center right" :offset="[8, 0]">
+                  <q-list dense style="min-width: 180px">
+                    <q-item v-for="(tile, kind) in TERRAIN" :key="kind" clickable :active="terrainMode === kind" @click="selectTerrain(kind)">
+                      <q-item-section avatar><span class="terrain-swatch" :style="{ background: tile.color }" /></q-item-section>
+                      <q-item-section>{{ tile.label }}</q-item-section>
+                    </q-item>
+                    <q-item clickable :active="terrainMode === 'erase'" @click="selectTerrain('erase')"><q-item-section>ลบภูมิประเทศ</q-item-section></q-item>
+                    <q-item v-if="terrainMode" clickable @click="selectTerrain(null)"><q-item-section>ออกจากแปรง</q-item-section></q-item>
+                  </q-list>
+                </q-menu>
+              </q-btn>
+              <q-btn flat dense round size="sm" icon="border_style" :color="wallMode === 'wall' ? 'primary' : undefined" @click="toggleWallMode('wall')">
+                <q-tooltip>วาดกำแพง (คลิกทีละจุด · คลิกขวา/Esc เพื่อจบ)</q-tooltip>
+              </q-btn>
+              <q-btn flat dense round size="sm" icon="sensor_door" :color="wallMode === 'door' ? 'primary' : undefined" @click="toggleWallMode('door')">
+                <q-tooltip>วางประตู (คลิกประตูเพื่อเปิด/ปิด · คลิกขวาเพื่อล็อก)</q-tooltip>
+              </q-btn>
+              <q-btn flat dense round size="sm" icon="layers_clear" :color="wallMode === 'erase' ? 'negative' : undefined" @click="toggleWallMode('erase')">
+                <q-tooltip>ลบกำแพง/ประตู (คลิกที่เส้น)</q-tooltip>
+              </q-btn>
+              <q-btn
+                v-if="lighting.enabled" flat dense round size="sm" :icon="preview ? 'visibility' : 'preview'" :color="preview ? 'amber-5' : undefined"
+                @click="preview = !preview"
+              >
+                <q-tooltip>{{ preview ? 'กลับเป็นมุมมอง GM' : 'ดูแบบผู้เล่น (สิ่งที่ปาร์ตี้มองเห็น)' }}</q-tooltip>
+              </q-btn>
+              <q-separator dark spaced />
+            </template>
+            <template v-if="isGm && fog.enabled">
+              <q-btn flat dense round size="sm" icon="flashlight_on" :color="fogMode === 'reveal' ? 'primary' : undefined" @click="toggleFogMode('reveal')">
+                <q-tooltip>แปรงเปิดหมอก (ลากบนแผนที่)</q-tooltip>
+              </q-btn>
+              <q-btn flat dense round size="sm" icon="cloud" :color="fogMode === 'hide' ? 'primary' : undefined" @click="toggleFogMode('hide')">
+                <q-tooltip>แปรงปิดหมอก</q-tooltip>
+              </q-btn>
+              <q-separator dark spaced />
+            </template>
+            <q-btn v-if="isGm && (fog.enabled || terrainMode)" flat dense no-caps size="sm" :label="`${brush}×${brush}`" @click="cycleBrush"><q-tooltip>ขนาดแปรง</q-tooltip></q-btn>
+            <q-btn flat dense round icon="pan_hand" size="sm" :color="panTool ? 'primary' : undefined" aria-label="เครื่องมือเลื่อนแผนที่"
+              :aria-pressed="panTool" @click="togglePanTool"
+            ><q-tooltip>เครื่องมือเลื่อนแผนที่</q-tooltip></q-btn>
+            <q-btn flat dense round icon="grid_on" size="sm" aria-label="พอดีหน้าจอ" @click="fitMap"><q-tooltip>ดูแผนที่ทั้งหมด</q-tooltip></q-btn>
+            <q-btn flat dense round icon="remove" size="sm" aria-label="ซูมออก" :disable="cell <= MIN_CELL" @click="zoomBy(-1)" />
+            <q-btn flat dense round icon="add" size="sm" aria-label="ซูมเข้า" :disable="cell >= 96" @click="zoomBy(1)" />
+        </template>
+      </div>
+    </Teleport>
   </div>
 </template>
 
 <script setup>
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { MAP_THEMES, initialOf } from '@/game/rules.js'
-import { ARTWORK_SIZE, MAP_LIMITS, TERRAIN, WORLD_REGIONS } from '@/game/terrain.js'
-import northernVillage from '@/assets/maps/northern-village.webp'
-import northernRealm from '@/assets/maps/northern-realm.webp'
-import worldAtlas from '@/assets/maps/world-atlas.webp'
-import northernCapital from '@/assets/maps/northern-realm-large.webp'
+import { TERRAIN, mapArtworkSize, mapGridLimits } from '@/game/terrain.js'
+import northernRealm from '@/assets/maps/northern-fortress.webp'
 import southernExpanse from '@/assets/maps/southern-expanse.webp'
 import easternRifts from '@/assets/maps/eastern-rifts.webp'
 import westernIsles from '@/assets/maps/western-isles.webp'
@@ -158,6 +156,7 @@ import { decodeFog, getCell, isAreaRevealed } from '@/game/fog.js'
 
 const props = defineProps({
   map: { type: Object, required: true },
+  toolRail: { type: Object, default: null },
   tokens: { type: Array, required: true },
   selectedId: { type: String, default: null },
   targetId: { type: String, default: null },
@@ -168,7 +167,9 @@ const props = defineProps({
   // cells currently seen (fog bitset format); for the GM: the whole party
   vision: { type: String, default: '' },
   lighting: { type: Object, default: () => ({ enabled: false }) },
-  isGm: { type: Boolean, default: false }
+  isGm: { type: Boolean, default: false },
+  // blob URL of a GM-uploaded map image (map.artwork === 'custom')
+  customArtworkUrl: { type: String, default: null }
 })
 const emit = defineEmits(['select', 'target', 'move', 'clear', 'fog', 'terrain', 'play-area', 'wall', 'wall-remove', 'door', 'door-lock'])
 
@@ -202,9 +203,9 @@ const asPlayer = computed(() => !props.isGm || (preview.value && props.lighting.
 let paint = null
 
 const theme = computed(() => MAP_THEMES[props.map.theme] ?? MAP_THEMES.dungeon)
-const artworkById = { northernVillage, northernRealm, northernCapital, southernExpanse, easternRifts, westernIsles, worldTree, worldAtlas }
-const overviewArt = new Set(['northernRealm', ...Object.values(WORLD_REGIONS).map(region => region.artwork)])
-const artworkSize = computed(() => ARTWORK_SIZE[props.map.artwork])
+const artworkById = { northernRealm, southernExpanse, easternRifts, westernIsles, worldTree }
+const artworkSize = computed(() => mapArtworkSize(props.map))
+const artworkUrl = computed(() => props.map.artwork === 'custom' ? props.customArtworkUrl : artworkById[props.map.artwork])
 const origin = computed(() => ({ x: props.map.originX ?? 0, y: props.map.originY ?? 0 }))
 const croppedArea = computed(() => props.map.areaLocked && !selectingArea.value)
 const surfaceSize = computed(() => {
@@ -221,16 +222,18 @@ const areaPreviewStyle = computed(() => {
 })
 const surfaceStyle = computed(() => {
   const size = artworkSize.value
+  // stretch the artwork over whole cells so no half row/column is left empty
+  const imageCols = size?.cols
+  const imageRows = size?.rows
   return {
     width: `${surfaceSize.value.cols * cell.value}px`,
     height: `${surfaceSize.value.rows * cell.value}px`,
     backgroundColor: theme.value.bg,
-    backgroundImage: size ? `url("${artworkById[props.map.artwork]}")` : undefined,
-    backgroundSize: size ? `${size.cols * cell.value}px ${size.rows * cell.value}px` : undefined,
+    backgroundImage: size && artworkUrl.value ? `url("${artworkUrl.value}")` : undefined,
+    backgroundSize: size ? `${imageCols * cell.value}px ${imageRows * cell.value}px` : undefined,
     backgroundPosition: croppedArea.value ? `${-origin.value.x * cell.value}px ${-origin.value.y * cell.value}px` : undefined
   }
 })
-const activeRegion = computed(() => WORLD_REGIONS[props.map.region])
 const boardImage = computed(() => {
   if (cell.value < 3) return 'none'
   const grid = artworkSize.value ? 'rgba(21, 21, 17, .43)' : theme.value.grid
@@ -314,10 +317,19 @@ function zoomSize (direction, step) {
   return Math.min(96, Math.max(MIN_CELL, cell.value + direction * change))
 }
 
+// once the user zooms by hand, resizing the window no longer re-fits the map
+let userZoomed = false
+
+function zoomBy (direction) {
+  userZoomed = true
+  cell.value = zoomSize(direction, 6)
+}
+
 async function onZoom (e) {
   if (!e.deltaY || isPanning.value) return
   const size = zoomSize(e.deltaY < 0 ? 1 : -1, 4)
   if (size === cell.value) return
+  userZoomed = true
 
   const board = mapSurface.value
   const wrap = mapWrap.value
@@ -333,26 +345,12 @@ async function onZoom (e) {
 }
 
 function fitMap () {
+  if (!mapWrap.value) return
+  userZoomed = false
   const { clientWidth, clientHeight } = mapWrap.value
   cell.value = Math.min(96, Math.max(MIN_CELL, Math.floor(4 * Math.min(
     (clientWidth - 54) / surfaceSize.value.cols, (clientHeight - 78) / surfaceSize.value.rows
   )) / 4))
-}
-
-async function focusRegion () {
-  const region = activeRegion.value
-  const wrap = mapWrap.value
-  if (!region || !wrap) return
-  const atlas = artworkSize.value
-  cell.value = Math.min(96, Math.max(2, Math.floor(Math.min(
-    (wrap.clientWidth - 54) / (atlas.cols * region.w), (wrap.clientHeight - 78) / (atlas.rows * region.h)
-  ))))
-  await nextTick()
-  if (mapWrap.value !== wrap || activeRegion.value !== region) return
-  const rect = mapSurface.value.getBoundingClientRect()
-  const viewport = wrap.getBoundingClientRect()
-  wrap.scrollLeft += rect.left - viewport.left + mapSurface.value.clientLeft + (region.x + region.w / 2) * atlas.cols * cell.value - wrap.clientWidth / 2
-  wrap.scrollTop += rect.top - viewport.top + mapSurface.value.clientTop + (region.y + region.h / 2) * atlas.rows * cell.value - wrap.clientHeight / 2
 }
 
 function selectTerrain (kind) {
@@ -551,8 +549,9 @@ function surfaceCell (e) {
 
 function previewArea (x, y, width, height) {
   const art = artworkSize.value
-  const cols = Math.min(art.cols, MAP_LIMITS.cols, Math.max(6, width))
-  const rows = Math.min(art.rows, MAP_LIMITS.rows, Math.max(6, height))
+  const limits = mapGridLimits({ ...props.map, areaLocked: true })
+  const cols = Math.min(limits.cols, Math.max(6, width))
+  const rows = Math.min(limits.rows, Math.max(6, height))
   areaDraft.value = {
     cols, rows,
     originX: Math.min(art.cols - cols, Math.max(0, x)),
@@ -679,10 +678,9 @@ watch([() => props.vision, () => props.lighting.enabled, () => props.fog.reveale
   () => props.map.cols, () => props.map.rows, cell, asPlayer], () => nextTick(drawVision))
 watch(fogMode, m => { if (m) { wallMode.value = null; terrainMode.value = null } })
 watch([() => props.map.terrain, () => props.map.cols, () => props.map.rows], () => nextTick(() => drawTerrain()))
-watch([() => props.map.artwork, () => props.map.region], ([artwork, region]) => {
+watch(artworkSize, artwork => {
   if (selectingArea.value) cancelAreaSelection()
-  if (artwork === 'worldAtlas') nextTick(region && !croppedArea.value ? focusRegion : fitMap)
-  if (overviewArt.has(artwork)) nextTick(fitMap)
+  if (artwork) nextTick(fitMap)
 })
 watch([() => props.map.areaLocked, () => props.map.cols, () => props.map.rows, () => props.map.originX, () => props.map.originY], () => {
   if (croppedArea.value) nextTick(fitMap)
@@ -694,30 +692,53 @@ watch(() => props.isGm, gm => {
   terrainMode.value = null
   preview.value = false
 })
+function autoFrame () {
+  if (croppedArea.value || artworkSize.value) fitMap()
+}
+
+// the map area changes size while drawers open/close and the window resizes
+let resizeObserver = null
+let lastWrapSize = ''
 onMounted(() => {
-  if (croppedArea.value || overviewArt.has(props.map.artwork)) fitMap()
-  else if (props.map.artwork === 'worldAtlas') {
-    if (activeRegion.value) focusRegion()
-    else fitMap()
-  }
+  autoFrame()
   drawTerrain()
   drawFog()
   drawVision()
   window.addEventListener('keydown', onKey)
+  resizeObserver = new ResizeObserver(() => {
+    const wrap = mapWrap.value
+    if (!wrap) return
+    const size = `${wrap.clientWidth}x${wrap.clientHeight}`
+    if (size === lastWrapSize) return
+    lastWrapSize = size
+    if (!userZoomed && !selectingArea.value && !isPanning.value) autoFrame()
+  })
+  resizeObserver.observe(mapWrap.value)
 })
-onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKey)
+  resizeObserver?.disconnect()
+})
 </script>
 
 <style scoped lang="scss">
+.map-frame {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
 .map-wrap {
   position: relative;
+  display: flex;
   overflow: auto;
   width: 100%;
   height: 100%;
   padding: clamp(12px, 2vw, 24px);
 }
+// auto margins centre the map both ways and still let a larger-than-view map scroll to every edge
 .map-surface {
   position: relative;
+  flex: none;
   box-sizing: content-box;
   margin: auto;
   border: 2px solid var(--dawn-line);
@@ -848,16 +869,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 }
 .hidden-icon { position: absolute; top: 0; right: 0; color: #fff; }
 .lock-icon { position: absolute; top: 0; left: 0; color: #f6c46a; }
-.zoom-ctl {
-  position: sticky;
-  float: right;
-  bottom: 8px;
-  right: 8px;
+.map-controls {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
   padding: 4px;
-  z-index: 10;
-  width: fit-content;
-  background: #211a14;
-  box-shadow: 0 4px 16px #0008;
+  text-align: center;
 }
+.map-controls > .q-btn { min-height: 30px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 </style>

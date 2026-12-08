@@ -23,28 +23,29 @@
       </div>
     </transition-group>
 
-    <div class="dice-dock row items-center no-wrap">
-      <button
-        v-for="s in DOCK_DICE" :key="s" type="button" class="dock-die" @click="roll(`1d${s}`)"
-      >
-        <DieFace :sides="s" :value="s" :size="34" />
-        <q-tooltip>ทอย d{{ s }}{{ secret ? ' (ลับ)' : '' }}</q-tooltip>
-      </button>
-      <q-separator vertical dark spaced />
-      <q-btn dense unelevated no-caps size="sm" color="green-9" label="ได้เปรียบ" @click="roll('2d20kh1')">
-        <q-tooltip>ทอย d20 สองลูก เอาลูกที่สูงกว่า</q-tooltip>
-      </q-btn>
-      <q-btn dense unelevated no-caps size="sm" color="red-9" label="เสียเปรียบ" class="q-ml-xs" @click="roll('2d20kl1')">
-        <q-tooltip>ทอย d20 สองลูก เอาลูกที่ต่ำกว่า</q-tooltip>
-      </q-btn>
-      <q-separator vertical dark spaced />
-      <q-btn flat dense round size="sm" :icon="secret ? 'visibility_off' : 'visibility'" :color="secret ? 'purple-4' : 'grey-5'" @click="secret = !secret">
-        <q-tooltip>{{ secret ? 'ทอยลับ: เห็นเฉพาะคุณกับ GM' : 'ทอยเปิดเผย (กดเพื่อทอยลับ)' }}</q-tooltip>
-      </q-btn>
-      <q-btn flat dense no-caps size="sm" class="mode-btn" :icon="MODES[mode].icon" :label="MODES[mode].short" :color="MODES[mode].color" @click="cycleMode">
-        <q-tooltip>{{ MODES[mode].tip }} (กดเพื่อสลับ)</q-tooltip>
-      </q-btn>
-    </div>
+    <Teleport v-if="toolRail" :to="toolRail">
+        <div class="dice-dock" role="group" aria-label="ทอยลูกเต๋า">
+          <button
+            v-for="s in DOCK_DICE" :key="s" type="button" class="dock-die" @click="roll(`1d${s}`)"
+          >
+            <DieFace :sides="s" :value="s" :size="34" />
+            <q-tooltip>ทอย d{{ s }}{{ secret ? ' (ลับ)' : '' }}</q-tooltip>
+          </button>
+          <q-btn dense unelevated no-caps size="sm" color="green-9" label="ได้เปรียบ" @click="roll('2d20kh1')">
+            <q-tooltip>ทอย d20 สองลูก เอาลูกที่สูงกว่า</q-tooltip>
+          </q-btn>
+          <q-btn dense unelevated no-caps size="sm" color="red-9" label="เสียเปรียบ" @click="roll('2d20kl1')">
+            <q-tooltip>ทอย d20 สองลูก เอาลูกที่ต่ำกว่า</q-tooltip>
+          </q-btn>
+          <q-separator dark spaced />
+          <q-btn flat dense round size="sm" :icon="secret ? 'visibility_off' : 'visibility'" :color="secret ? 'purple-4' : 'grey-5'" @click="secret = !secret">
+            <q-tooltip>{{ secret ? 'ทอยลับ: เห็นเฉพาะคุณกับ GM' : 'ทอยเปิดเผย (กดเพื่อทอยลับ)' }}</q-tooltip>
+          </q-btn>
+          <q-btn flat dense no-caps size="sm" class="mode-btn" :icon="MODES[mode].icon" :label="MODES[mode].short" :color="MODES[mode].color" @click="cycleMode">
+            <q-tooltip>{{ MODES[mode].tip }} (กดเพื่อสลับ)</q-tooltip>
+          </q-btn>
+        </div>
+    </Teleport>
   </div>
 </template>
 
@@ -54,7 +55,8 @@ import DieFace from '@/components/DieFace.vue'
 import { diceNotation } from '@/game/dice3d.js'
 
 const props = defineProps({
-  log: { type: Array, required: true }
+  log: { type: Array, required: true },
+  toolRail: { type: Object, default: null }
 })
 const emit = defineEmits(['roll'])
 
@@ -314,15 +316,12 @@ onBeforeUnmount(() => {
 .roll-enter-from { opacity: 0; transform: translateY(12px); }
 .roll-leave-to { opacity: 0; transform: translateY(-8px); }
 .dice-dock {
-  position: absolute;
-  left: 8px;
-  bottom: 8px;
-  pointer-events: auto;
-  padding: 4px 8px;
-  border-radius: 12px;
-  background: rgba(10, 8, 6, 0.85);
-  border: 1px solid rgba(246, 196, 106, 0.4);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  padding: 4px;
+  border-top: 1px solid var(--dawn-line);
 }
 .dock-die {
   background: none;

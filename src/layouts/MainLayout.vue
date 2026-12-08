@@ -8,7 +8,9 @@
         </q-btn>
         <q-space />
         <q-btn flat no-caps icon="help_outline" class="lobby-link" aria-label="วิธีเล่น" @click="guideOpen = true"><span class="q-ml-sm gt-xs">วิธีเล่น</span><q-tooltip>วิธีเล่น</q-tooltip></q-btn>
-        <q-btn flat no-caps icon="menu_book" class="lobby-link" aria-label="คลังข้อมูลโลก" to="/codex"><span class="q-ml-sm gt-xs">คลังข้อมูลโลก</span><q-tooltip>คลังข้อมูลโลก</q-tooltip></q-btn>
+        <q-btn v-if="$route.name !== 'codex'" flat no-caps icon="menu_book" class="lobby-link"
+          aria-label="คลังข้อมูลโลก" :to="{ name: 'codex', state: { openedFromApp: true } }"
+        ><span class="q-ml-sm gt-xs">คลังข้อมูลโลก</span><q-tooltip>คลังข้อมูลโลก</q-tooltip></q-btn>
         <q-btn
           v-if="session.connected"
           unelevated no-caps color="primary" icon="casino" label="กลับไปที่โต๊ะ" to="/table" class="q-ml-sm"
@@ -42,7 +44,7 @@ const guideOpen = ref(false)
   background: var(--dawn-wood);
   box-shadow: inset 0 -3px #150e0a, 0 3px 12px #0006;
 }
-.lobby-toolbar { min-height: 58px; }
+.lobby-toolbar { min-height: var(--dawn-toolbar-height); }
 .lobby-emblem { width: 39px; height: 39px; flex: none; }
 .lobby-wordmark { color: var(--dawn-brass); font-size: clamp(.85rem, 2vw, 1.16rem); }
 .lobby-link { color: #dfc7a8; }

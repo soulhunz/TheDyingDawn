@@ -9,6 +9,7 @@
   --dawn-text-dim: rgba(255, 240, 220, 0.62);
   --dawn-brass: #f4cb90;
   --dawn-frame: #7f593a;
+  --dawn-toolbar-height: 64px;
   --dawn-paper: #ecd8b0;
   --dawn-paper-ink: #352219;
   --dawn-wood: repeating-linear-gradient(4deg, #e8ac610d 0 1px, transparent 1px 7px), linear-gradient(140deg, #372419, #211710 72%);
@@ -26,6 +27,13 @@ body {
 }
 
 .text-dim { color: var(--dawn-text-dim); }
+
+.dawn-library-page {
+  padding: 16px max(16px, calc((100% - 1088px) / 2));
+  background:
+    linear-gradient(180deg, rgb(15 12 10 / 80%), rgb(15 12 10 / 28%) 58%, rgb(15 12 10 / 68%)),
+    #100d0b url('./dawn-archipelago.png') center / cover no-repeat;
+}
 
 .dawn-panel {
   background: var(--dawn-wood);

@@ -1,5 +1,5 @@
 <template>
-  <q-layout view="hHh LpR fFf" class="table-layout">
+  <q-layout view="hHh LpR fFf" class="table-layout" :class="{ 'table-in-room': room }">
     <q-header bordered class="table-header">
       <q-toolbar class="table-toolbar">
         <q-btn v-if="room" flat dense icon="menu" class="toolbar-icon" aria-label="แผงปาร์ตี้และเครื่องมือ" :aria-expanded="leftOpen" @click="leftOpen = !leftOpen">
@@ -26,27 +26,29 @@
           <q-tooltip>เปิดหน้าต่างทดสอบผู้เล่น</q-tooltip>
         </q-btn>
         <q-btn flat dense icon="help_outline" class="toolbar-icon" aria-label="วิธีเล่น" @click="guideOpen = true"><q-tooltip>วิธีเล่น</q-tooltip></q-btn>
-        <q-btn flat dense icon="menu_book" class="toolbar-icon" aria-label="คลังข้อมูล" to="/codex"><q-tooltip>คลังข้อมูล</q-tooltip></q-btn>
+        <q-btn flat dense icon="menu_book" class="toolbar-icon" aria-label="คลังข้อมูลโลก"
+          :to="{ name: 'codex', state: { openedFromApp: true } }"
+        ><q-tooltip>คลังข้อมูลโลก</q-tooltip></q-btn>
         <q-btn flat dense icon="logout" class="toolbar-icon" aria-label="ออกจากโต๊ะ" @click="leave"><q-tooltip>ออกจากโต๊ะ</q-tooltip></q-btn>
-        <q-btn v-if="room" flat dense icon="forum" class="toolbar-icon" :class="{ 'toolbar-icon-active': rightOpen }" aria-label="บันทึกการเล่น" :aria-expanded="rightOpen" @click="rightOpen = !rightOpen">
+        <q-btn v-if="mapReady" flat dense icon="forum" class="toolbar-icon" :class="{ 'toolbar-icon-active': rightOpen }" aria-label="บันทึกการเล่น" :aria-expanded="rightOpen" @click="rightOpen = !rightOpen">
           <q-tooltip>บันทึกการเล่น</q-tooltip>
         </q-btn>
       </q-toolbar>
     </q-header>
 
     <template v-if="room">
-      <q-drawer v-model="leftOpen" side="left" bordered :width="308" class="table-drawer">
+      <q-drawer v-model="leftOpen" side="left" bordered :width="308">
         <div class="column no-wrap full-height">
           <q-tabs v-model="leftTab" class="table-tabs" dense active-color="primary" indicator-color="primary" no-caps>
-            <q-tab name="party" icon="groups" label="ปาร์ตี้" />
-            <q-tab name="token" icon="ads_click" label="การกระทำ" />
+            <q-tab name="party" icon="groups" label="ปาร์ตี้" :disable="!mapReady" />
+            <q-tab name="token" icon="ads_click" label="การกระทำ" :disable="!mapReady" />
             <q-tab v-if="room.isGm" name="gm" icon="workspace_premium" label="GM" />
           </q-tabs>
           <q-scroll-area class="col table-tools-scroll">
             <div class="q-pa-md">
-              <PartyPanel v-if="leftTab === 'party'" :room="room" :me="room.me" @edit="openEditor" @view="openSheet" @place="place" @remove="removeCharacter" />
+              <PartyPanel v-if="mapReady && leftTab === 'party'" :room="room" :me="room.me" @edit="openEditor" @view="openSheet" @place="place" @remove="removeCharacter" />
               <TokenActions
-                v-else-if="leftTab === 'token'"
+                v-else-if="mapReady && leftTab === 'token'"
                 :token="selectedToken" :character="selectedCharacter" :tokens="session.tokensList" :target-id="targetId"
                 :can-control="selectedToken ? canControl(selectedToken) : false" :is-gm="room.isGm"
                 @act="act" @target="targetId = $event"
@@ -57,7 +59,7 @@
         </div>
       </q-drawer>
 
-      <q-drawer v-model="rightOpen" side="right" bordered :width="316" class="table-drawer">
+      <q-drawer v-if="mapReady" v-model="rightOpen" side="right" bordered :width="316">
         <div class="column no-wrap full-height">
           <h2 class="log-heading"><q-icon name="forum" size="19px" /> บันทึกการเล่น</h2>
           <GameLog class="col table-log" :log="room.log" :me="room.me" @chat="t => act('chat', { text: t })" @roll="r => act('roll', r)" />
@@ -65,36 +67,50 @@
       </q-drawer>
 
       <q-page-container>
-        <q-page class="column no-wrap table-page" :style-fn="pageStyle">
-          <header class="scene-heading">
-            <q-icon name="map" size="22px" />
-            <div class="scene-title">
-              <div v-if="region" class="scene-island ellipsis">{{ region.label }}<q-tooltip>{{ region.obstacles }}</q-tooltip></div>
-              <div v-else-if="island" class="scene-island ellipsis">{{ splitName(island.name).th }}</div>
-              <h1 class="ellipsis">{{ room.scene.title || 'แผนที่' }}</h1>
+        <q-page class="column no-wrap table-page" :class="{ 'table-with-map': mapReady }" :style-fn="pageStyle">
+          <template v-if="mapReady">
+            <header class="scene-heading">
+              <q-icon name="map" size="22px" />
+              <div class="scene-title">
+                <div v-if="island" class="scene-island ellipsis">{{ splitName(island.name).th }}</div>
+                <h1 class="ellipsis">{{ room.scene.title || 'แผนที่' }}</h1>
+              </div>
+              <span class="map-size">
+                {{ room.map.cols }} × {{ room.map.rows }} ช่อง
+                <template v-if="artworkCellPixels"> · {{ artworkCellPixels }} px/ช่อง</template>
+              </span>
+            </header>
+            <CombatTracker :combat="room.combat" :tokens="room.tokens" :settings="room.settings" :is-gm="room.isGm" :me="room.me" @act="act" @select="selectToken" />
+            <q-banner v-if="room.scene.text" dense class="scene-banner">
+              <div class="prewrap text-body2">{{ room.scene.text }}</div>
+            </q-banner>
+            <div class="col relative-position map-stage">
+              <aside class="table-tool-rail dawn-panel" aria-label="เครื่องมือโต๊ะ">
+                <q-btn flat dense :icon="toolsOpen ? 'chevron_right' : 'chevron_left'"
+                  :aria-label="toolsOpen ? 'หุบแถบเครื่องมือ' : 'กางแถบเครื่องมือ'"
+                  :aria-expanded="toolsOpen" aria-controls="table-tools" @click="toolsOpen = !toolsOpen">
+                  <q-tooltip>{{ toolsOpen ? 'หุบแถบเครื่องมือ' : 'กางแถบเครื่องมือ' }}</q-tooltip>
+                </q-btn>
+                <div v-show="toolsOpen" id="table-tools" ref="toolRail" class="table-tool-content" />
+              </aside>
+              <BattleMap
+                ref="battleMap"
+                :tool-rail="toolRail"
+                :map="room.map" :tokens="session.tokensList" :selected-id="selectedId" :target-id="targetId"
+                :current-id="room.combat.currentTokenId" :can-move="canControl" :fog="room.fog" :is-gm="room.isGm"
+                :walls="room.walls ?? []" :vision="room.vision ?? ''" :lighting="room.settings.lighting ?? { enabled: false }"
+                :custom-artwork-url="session.mapImage.id === room.map.custom?.id ? session.mapImage.url : null"
+                @select="selectToken" @target="setTarget" @move="p => act('token:move', p)" @clear="selectedId = null; targetId = null"
+                @fog="f => act(f.reveal ? 'fog:reveal' : 'fog:hide', { cells: f.cells })"
+                @terrain="p => act('terrain:paint', p)"
+                @play-area="p => act('map:play-area', p)"
+                @wall="w => act('wall:add', w)" @wall-remove="id => act('wall:remove', { id })"
+                @door="id => act('door:toggle', { id })"
+                @door-lock="w => act('wall:update', { id: w.id, patch: { locked: !w.locked } })"
+              />
+              <DiceTray :log="room.log" :tool-rail="toolRail" @roll="r => act('roll', r)" />
             </div>
-            <span class="map-size">{{ room.map.cols }} × {{ room.map.rows }}</span>
-          </header>
-          <CombatTracker :combat="room.combat" :tokens="room.tokens" :settings="room.settings" :is-gm="room.isGm" :me="room.me" @act="act" @select="selectToken" />
-          <q-banner v-if="room.scene.text" dense class="scene-banner">
-            <div class="prewrap text-body2">{{ room.scene.text }}</div>
-          </q-banner>
-          <div class="col relative-position map-stage">
-            <BattleMap
-              ref="battleMap"
-              :map="room.map" :tokens="session.tokensList" :selected-id="selectedId" :target-id="targetId"
-              :current-id="room.combat.currentTokenId" :can-move="canControl" :fog="room.fog" :is-gm="room.isGm"
-              :walls="room.walls ?? []" :vision="room.vision ?? ''" :lighting="room.settings.lighting ?? { enabled: false }"
-              @select="selectToken" @target="setTarget" @move="p => act('token:move', p)" @clear="selectedId = null; targetId = null"
-              @fog="f => act(f.reveal ? 'fog:reveal' : 'fog:hide', { cells: f.cells })"
-              @terrain="p => act('terrain:paint', p)"
-              @play-area="p => act('map:play-area', p)"
-              @wall="w => act('wall:add', w)" @wall-remove="id => act('wall:remove', { id })"
-              @door="id => act('door:toggle', { id })"
-              @door-lock="w => act('wall:update', { id: w.id, patch: { locked: !w.locked } })"
-            />
-            <DiceTray :log="room.log" @roll="r => act('roll', r)" />
-          </div>
+          </template>
         </q-page>
       </q-page-container>
     </template>
@@ -119,7 +135,7 @@ import { useQuasar, exportFile } from 'quasar'
 import { useSessionStore } from '@/stores/session.js'
 import { useDataStore } from '@/stores/data.js'
 import { splitName } from '@/game/sheet.js'
-import { WORLD_REGIONS } from '@/game/terrain.js'
+import { mapArtworkSize } from '@/game/terrain.js'
 import PartyPanel from '@/components/PartyPanel.vue'
 import TokenActions from '@/components/TokenActions.vue'
 import GmPanel from '@/components/GmPanel.vue'
@@ -139,6 +155,8 @@ const data = useDataStore()
 
 const leftOpen = ref($q.screen.gt.sm)
 const battleMap = ref(null)
+const toolRail = ref(null)
+const toolsOpen = ref(true)
 const rightOpen = ref($q.screen.gt.sm)
 
 function choosePlayArea (size) {
@@ -151,7 +169,7 @@ const targetId = ref(null)
 
 const GUIDE_SEEN_KEY = 'dawn.guideSeen'
 const guideSeen = ref(Boolean(localStorage.getItem(GUIDE_SEEN_KEY)))
-const guideOpen = ref(!guideSeen.value)
+const guideOpen = ref(false)
 watch(guideOpen, v => {
   if (v || guideSeen.value) return
   guideSeen.value = true
@@ -159,8 +177,13 @@ watch(guideOpen, v => {
 })
 
 const room = computed(() => session.room)
+const artworkCellPixels = computed(() => room.value?.map && mapArtworkSize(room.value.map)?.cellPixels)
+const mapReady = computed(() => Boolean(room.value?.map && room.value.map.ready !== false))
+watch([mapReady, () => room.value?.isGm], ([ready, isGm]) => {
+  if (!ready) leftTab.value = isGm ? 'gm' : ''
+  else if (!leftTab.value || (leftTab.value === 'gm' && !isGm)) leftTab.value = 'party'
+}, { immediate: true })
 const island = computed(() => data.islandById[room.value?.scene?.islandId])
-const region = computed(() => WORLD_REGIONS[room.value?.map?.region])
 const onlineCount = computed(() => Object.values(room.value?.players ?? {}).filter(p => p.connected).length)
 const selectedToken = computed(() => room.value?.tokens[selectedId.value] ?? null)
 const selectedCharacter = computed(() => (selectedToken.value?.characterId ? room.value.characters[selectedToken.value.characterId] : null))
@@ -176,7 +199,7 @@ watch(() => room.value?.tokens, tokens => {
 // when it becomes my turn, select my token automatically
 watch(() => room.value?.combat?.currentTokenId, id => {
   const t = room.value?.tokens[id]
-  if (t && t.ownerId === room.value.me) {
+  if (mapReady.value && t && t.ownerId === room.value.me) {
     selectedId.value = id
     leftTab.value = 'token'
     $q.notify({ message: `ถึงตาของ ${t.name}!`, color: 'primary', textColor: 'black', icon: 'campaign', timeout: 2000 })
@@ -285,8 +308,13 @@ async function leave () {
 
 <style scoped>
 .table-layout { background: #100e0c; }
+.table-in-room {
+  background:
+    linear-gradient(180deg, rgb(18 15 13 / 74%), rgb(18 15 13 / 84%)),
+    #17130f url('../css/dawn-archipelago.png') center / cover no-repeat;
+}
 .table-header { background: var(--dawn-wood); border-color: var(--dawn-frame); }
-.table-toolbar { min-height: 64px; gap: 8px; padding-inline: 16px; }
+.table-toolbar { min-height: var(--dawn-toolbar-height); gap: 8px; padding-inline: 16px; }
 .toolbar-icon { min-width: 36px; min-height: 36px; color: #c9b49a; }
 .toolbar-icon-active { background: #302318; color: #f4c57c; }
 .room-mark {
@@ -307,7 +335,11 @@ async function leave () {
 .table-presence { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
 .table-profile { max-width: 180px; }
 .connection-dot { width: 7px; height: 7px; border-radius: 50%; }
-.table-drawer { background: #211710; border-color: var(--dawn-frame); }
+.table-layout :deep(.q-drawer) {
+  background: transparent;
+  border-color: var(--dawn-frame);
+}
+.table-layout :deep(.q-drawer--mobile) { background: rgb(23 19 15 / 94%); }
 .table-tools-scroll :deep(.q-scrollarea__content) { width: 100%; }
 .table-tabs, .log-heading { min-height: 52px; border-bottom: 1px solid var(--dawn-line); background: var(--dawn-wood); }
 .log-heading {
@@ -323,7 +355,8 @@ async function leave () {
 }
 .log-heading .q-icon, .scene-heading > .q-icon { color: #e6af69; }
 .table-log { min-height: 0; }
-.table-page { min-width: 0; overflow: hidden; background: #17130f; }
+.table-page { min-width: 0; overflow: hidden; }
+.table-with-map { background: #17130f; }
 .scene-heading {
   display: flex;
   align-items: center;
@@ -344,8 +377,23 @@ async function leave () {
 }
 .map-stage {
   min-height: 0;
-  background: radial-gradient(ellipse at 50% 16%, #2c2219, transparent 72%), #120f0d;
+  background: #15110e;
 }
+.table-tool-rail {
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  z-index: 21;
+  transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100% - 16px);
+  padding: 2px;
+  background: #211a14;
+  color: var(--dawn-brass);
+}
+.table-tool-rail > .q-btn { flex: none; min-width: 38px; }
+.table-tool-content { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 @media (max-width: 700px) {
   .table-toolbar { gap: 4px; padding-inline: 8px; }
   .table-profile, .connection-label { display: none; }

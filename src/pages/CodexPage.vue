@@ -1,5 +1,8 @@
 <template>
-  <q-page class="codex-page">
+  <q-page class="codex-page dawn-library-page" :style-fn="pageSize">
+    <nav class="codex-navigation" aria-label="นำทาง">
+      <q-btn flat no-caps icon="arrow_back" label="กลับ" @click="goBack" />
+    </nav>
     <div class="codex-ledger dawn-panel">
     <header class="row items-center q-col-gutter-sm codex-heading">
       <div class="col-12 col-md">
@@ -25,6 +28,7 @@
       />
     </div>
 
+    <div ref="tableViewport" class="codex-table-viewport" tabindex="0" role="region" :aria-label="current.label">
     <table class="codex-table" :aria-label="current.label">
       <thead>
         <tr>
@@ -67,22 +71,39 @@
       </tbody>
     </table>
     </div>
+    </div>
   </q-page>
 </template>
 
 <script setup>
 import { ref, computed, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { useDataStore } from '@/stores/data.js'
 import { splitName } from '@/game/sheet.js'
 import { tableIcon } from '@/game/tableIcons.js'
 import { tierNumber, rankNumber, skillKind, MONSTER_RANKS } from '@/game/rules.js'
 
+const router = useRouter()
 const data = useDataStore()
+const tableViewport = ref(null)
+const pageSize = offset => ({ height: `calc(100dvh - ${offset}px)`, minHeight: 0 })
+
+function goBack() {
+  const { openedFromApp, back } = router.options.history.state
+  if (openedFromApp && back) {
+    router.back()
+  } else {
+    router.replace({ name: 'home' })
+  }
+}
 const tab = ref('races')
 const search = ref('')
 const skillSource = ref(null)
 const expandedId = ref(null)
-watch(tab, () => { expandedId.value = null })
+watch([tab, search, skillSource], () => {
+  expandedId.value = null
+  if (tableViewport.value) tableViewport.value.scrollTop = 0
+})
 
 const KIND_COLOR = { combat: 'deep-orange-8', support: 'teal-8', passive: 'blue-grey-7', ultimate: 'purple-8' }
 
@@ -126,17 +147,21 @@ const rows = computed(() => {
 </script>
 
 <style scoped>
-.codex-page { padding: clamp(12px, 3vw, 32px); }
-.codex-ledger { max-width: 1250px; margin-inline: auto; overflow: hidden; }
+.codex-page { display: flex; flex-direction: column; gap: 12px; overflow: hidden; }
+.codex-navigation { flex: none; }
+.codex-ledger { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.codex-heading, .codex-tabs, .codex-filter { flex: none; }
 .codex-heading, .codex-tabs, .codex-filter { padding: 12px 16px; border-bottom: 1px solid var(--dawn-line); }
 .codex-heading { margin: 0; }
 .codex-heading h1 { color: var(--dawn-brass); }
 .codex-filter { max-width: 100%; }
 .codex-filter .q-select { width: min(100%, 300px); }
+.codex-table-viewport { min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.codex-table-viewport:focus-visible { outline: 2px solid var(--dawn-gold); outline-offset: -2px; }
 .codex-table { width: 100%; border-collapse: collapse; background: var(--dawn-paper); color: var(--dawn-paper-ink); }
 .codex-table th, .codex-table td { padding: 10px 14px; text-align: start; border-bottom: 1px solid #ad85554d; }
 .codex-table .text-right { text-align: right; }
-.codex-table thead { background: #c5a478; }
+.codex-table thead th { position: sticky; top: 0; z-index: 1; background: #c5a478; }
 .codex-entry:hover, .codex-entry:focus-within { background: #f8e9c7; }
 .codex-id { font-family: monospace; color: #684324; }
 .codex-english { color: #654d38; font-size: .82rem; font-weight: 400; }

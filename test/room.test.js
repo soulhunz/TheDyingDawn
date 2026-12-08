@@ -31,13 +31,9 @@ test('large terrain maps support presets, GM paint, fog, and campaign export', (
   room.handle(GM, 'map:set', { cols: 130, rows: 110 })
   assert.equal(room.state.map.cols, 120)
   assert.equal(room.state.map.rows, 100)
-  assert.throws(() => room.handle(P1, 'terrain:preset', { preset: 'islands' }), /GM/)
+  assert.throws(() => room.handle(P1, 'terrain:preset', { preset: 'worldTree' }), /GM/)
   assert.throws(() => room.handle(P1, 'terrain:paint', { kind: 'rock', cells: [[0, 0]] }), /GM/)
 
-  for (const preset of ['grove', 'islands', 'flats', 'riftlands']) {
-    room.handle(GM, 'terrain:preset', { preset })
-    assert.ok(Object.keys(room.state.map.terrain).length > 100)
-  }
   room.handle(GM, 'terrain:paint', { kind: 'forest', cells: [[0, 0], [119, 99], [120, 100]] })
   assert.equal(room.state.map.terrain['119,99'], 'forest')
   assert.equal(room.state.map.terrain['120,100'], undefined)
@@ -57,84 +53,82 @@ test('large terrain maps support presets, GM paint, fog, and campaign export', (
 
 test('illustrated presets provide a default size and preserve custom dimensions on restore', () => {
   const room = setup()
-  room.handle(GM, 'map:set', { cols: 32, rows: 18 })
-  room.handle(GM, 'terrain:preset', { preset: 'northernVillage' })
-  assert.equal(room.viewFor(P1).map.artwork, 'northernVillage')
-  assert.equal(room.state.map.cols, 42)
-  assert.equal(room.state.map.rows, 24)
+  room.handle(GM, 'map:set', { cols: 8, rows: 6 })
+  room.handle(GM, 'terrain:preset', { preset: 'worldTree' })
+  assert.equal(room.viewFor(P1).map.artwork, 'worldTree')
+  assert.equal(room.state.map.cols, 24)
+  assert.equal(room.state.map.rows, 14)
   room.handle(GM, 'terrain:paint', { kind: 'rock', cells: [[1, 2]] })
   const restored = new Room()
   restored.importCampaign(room.exportCampaign())
-  assert.equal(restored.state.map.artwork, 'northernVillage')
+  assert.equal(restored.state.map.artwork, 'worldTree')
   assert.equal(restored.state.map.terrain['1,2'], 'rock')
-  room.handle(GM, 'terrain:preset', { preset: 'worldAtlas' })
-  assert.equal(room.state.map.artwork, 'worldAtlas')
-  assert.equal(room.state.map.cols, 120)
-  assert.equal(room.state.map.rows, 68)
-  assert.throws(() => room.handle(P1, 'map:region', { region: 'north' }), /GM/)
-  assert.throws(() => room.handle(GM, 'map:region', { region: 'constructor' }), /พื้นที่/)
-  room.handle(GM, 'terrain:paint', { kind: 'rock', cells: [[10, 10]] })
-  for (const region of ['north', 'south', 'east', 'west', 'center']) {
-    room.handle(GM, 'map:region', { region })
-    assert.equal(room.viewFor(P1).map.region, region)
-    assert.equal(room.state.map.terrain['10,10'], 'rock')
-    assert.equal(room.state.map.artwork, 'worldAtlas')
+  for (const preset of ['worldAtlas', 'northernCapital']) {
+    assert.throws(() => room.handle(GM, 'terrain:preset', { preset }), /แผนที่สำเร็จรูป/)
   }
+  assert.throws(() => room.handle(GM, 'map:region', { region: 'north' }), /ไม่รู้จักคำสั่ง/)
+  room.handle(GM, 'terrain:preset', { preset: 'worldTree' })
+  assert.equal(room.state.map.cols, 24)
+  assert.equal(room.state.map.rows, 14)
+  room.handle(GM, 'map:set', { cols: 8, rows: 6 })
+  assert.equal(room.state.map.cols, 8)
+  assert.equal(room.state.map.rows, 6)
+  room.handle(GM, 'terrain:preset', { preset: 'worldTree' })
+  assert.equal(room.viewFor(P1).map.artwork, 'worldTree')
+  assert.equal(room.state.map.cols, 24)
+  assert.equal(room.state.map.rows, 14)
+  room.handle(GM, 'map:set', { cols: 8, rows: 6, originX: 2, originY: 0 })
   restored.importCampaign(room.exportCampaign())
-  assert.equal(restored.state.map.region, 'center')
-  room.handle(GM, 'terrain:preset', { preset: 'northernVillage' })
-  assert.equal(room.state.map.region, undefined)
-  assert.equal(room.state.map.cols, 120)
-  assert.equal(room.state.map.rows, 68)
-  room.handle(GM, 'map:set', { cols: 32, rows: 18 })
-  assert.equal(room.state.map.cols, 32)
-  assert.equal(room.state.map.rows, 18)
-  room.handle(GM, 'terrain:preset', { preset: 'northernRealm' })
-  assert.equal(room.viewFor(P1).map.artwork, 'northernRealm')
-  assert.equal(room.state.map.cols, 120)
-  assert.equal(room.state.map.rows, 68)
-  room.handle(GM, 'map:set', { cols: 80, rows: 48, originX: 17, originY: 11 })
-  restored.importCampaign(room.exportCampaign())
-  assert.equal(restored.state.map.artwork, 'northernRealm')
-  assert.equal(restored.state.map.cols, 80)
-  assert.equal(restored.state.map.rows, 48)
-  assert.equal(restored.state.map.originX, 17)
-  assert.equal(restored.state.map.originY, 11)
+  assert.equal(restored.state.map.artwork, 'worldTree')
+  assert.equal(restored.state.map.cols, 8)
+  assert.equal(restored.state.map.rows, 6)
+  assert.equal(restored.state.map.originX, 2)
+  assert.equal(restored.state.map.originY, 0)
   room.handle(GM, 'map:set', { originX: 999, originY: -10 })
-  assert.equal(room.state.map.originX, 40)
+  assert.equal(room.state.map.originX, 16)
   assert.equal(room.state.map.originY, 0)
-  const area = { cols: 24, rows: 16, originX: 70, originY: 45 }
+  const area = { cols: 6, rows: 6, originX: 3, originY: 0 }
   assert.throws(() => room.handle(P1, 'map:play-area', area), /GM/)
   room.handle(GM, 'map:play-area', area)
   assert.equal(room.viewFor(P1).map.areaLocked, true)
-  assert.equal(room.viewFor(P1).map.originX, 70)
-  assert.equal(room.viewFor(P1).map.cols, 24)
-  restored.importCampaign(room.exportCampaign())
-  assert.deepEqual(restored.state.map, room.state.map)
-  room.handle(GM, 'terrain:preset', { preset: 'grove' })
-  assert.equal(room.state.map.artwork, null)
-  assert.equal(room.state.map.areaLocked, undefined)
-  room.handle(GM, 'terrain:preset', { preset: 'northernCapital' })
-  room.handle(GM, 'map:play-area', { cols: 24, rows: 16, originX: 405, originY: 220 })
-  assert.equal(room.state.map.originX, 405)
-  assert.equal(room.state.map.originY, 220)
+  assert.equal(room.viewFor(P1).map.originX, 3)
+  assert.equal(room.viewFor(P1).map.cols, 6)
   restored.importCampaign(room.exportCampaign())
   assert.deepEqual(restored.state.map, room.state.map)
 })
 
 test('detailed regions all support the same large artwork area and preserve tactical framing', () => {
   const room = setup()
-  for (const preset of ['southernExpanse', 'easternRifts', 'westernIsles', 'worldTree']) {
+  for (const preset of ['northernRealm', 'southernExpanse', 'easternRifts', 'westernIsles', 'worldTree']) {
     room.handle(GM, 'terrain:preset', { preset })
-    room.handle(GM, 'map:play-area', { cols: 24, rows: 16, originX: 420, originY: 210 })
+    assert.equal(room.state.map.cols, 24)
+    assert.equal(room.state.map.rows, 14)
+    room.handle(GM, 'map:play-area', { cols: 10, rows: 8, originX: 12, originY: 5 })
     const view = room.viewFor(P1)
     assert.equal(view.map.artwork, preset)
-    assert.equal(view.map.originX, 420)
-    assert.equal(view.map.originY, 210)
+    assert.equal(view.map.originX, 12)
+    assert.equal(view.map.originY, 5)
     const restored = new Room()
     restored.importCampaign(room.exportCampaign())
     assert.deepEqual(restored.state.map, view.map)
   }
+})
+
+test('old illustrated saves retain their grid and crop coordinates', () => {
+  const room = setup()
+  const campaign = room.exportCampaign()
+  campaign.map = {
+    ...campaign.map,
+    ready: true,
+    artwork: 'southernExpanse',
+    areaLocked: true,
+    cols: 24,
+    rows: 16,
+    originX: 405,
+    originY: 220
+  }
+  room.importCampaign(campaign)
+  assert.deepEqual(room.state.map, campaign.map)
 })
 
 test('first joiner becomes GM, others are players', () => {
@@ -267,8 +261,14 @@ test('socket.io: two clients join, act, and receive filtered state', async () =>
     assert.equal(ja.state.isGm, true)
     assert.equal(jb.ok, true)
     assert.equal(jb.state.isGm, false)
-    assert.equal(ja.state.map.artwork, 'worldAtlas')
+    assert.equal(ja.state.map.artwork, null)
+    assert.equal(ja.state.map.ready, false)
     assert.deepEqual(jb.state.map, ja.state.map)
+
+    const receivedMap = new Promise(resolve => b.on('state', s => { if (s.map.ready) resolve(s.map) }))
+    const opened = await a.timeout(3000).emitWithAck('action', { type: 'terrain:preset', payload: { preset: 'southernExpanse' } })
+    assert.equal(opened.ok, true)
+    assert.equal((await receivedMap).artwork, 'southernExpanse')
 
     const gotState = new Promise(resolve => b.on('state', s => { if (s.log.some(e => e.text === 'สวัสดี')) resolve(s) }))
     const r = await a.timeout(3000).emitWithAck('action', { type: 'chat', payload: { text: 'สวัสดี' } })

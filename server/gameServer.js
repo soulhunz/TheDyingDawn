@@ -58,9 +58,9 @@ export function createGameServer ({ port = DEFAULT_PORT, roomName, password = ''
   })
   const io = new Server(httpServer, {
     cors: { origin: '*' },
-    maxHttpBufferSize: 2e6 // campaign imports
+    maxHttpBufferSize: 6e6 // campaign imports and uploaded map images (3 MB as base64)
   })
-  const room = new Room({ name: roomName, mapPreset: 'worldAtlas' })
+  const room = new Room({ name: roomName })
   const autosaver = savePath ? createAutosaver(savePath, () => room.snapshot(), { log }) : null
 
   let pending = false
@@ -139,6 +139,15 @@ export function createGameServer ({ port = DEFAULT_PORT, roomName, password = ''
         reply({ ok: false, error: err instanceof GameError ? err.message : 'เกิดข้อผิดพลาดในเซิร์ฟเวอร์' })
         if (!(err instanceof GameError)) log(`[action ${msg?.type}] ${err.stack}`)
       }
+    })
+
+    // uploaded map image, sent once per id (only to players who joined the room)
+    socket.on('map-image', (id, ack) => {
+      const reply = typeof ack === 'function' ? ack : () => {}
+      const img = room.state.mapImage
+      if (!socket.data.playerId) return reply({ ok: false, error: 'ยังไม่ได้เข้าร่วมห้อง' })
+      if (!img || img.id !== id) return reply({ ok: false, error: 'ไม่พบภาพแผนที่' })
+      reply({ ok: true, id: img.id, mime: img.mime, data: img.data })
     })
 
     socket.on('disconnect', () => {

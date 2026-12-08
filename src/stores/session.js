@@ -29,6 +29,14 @@ function loadProfile () {
 
 let socket = null
 let tunnelUnsub = null
+let mapImageLoading = null
+
+function base64ToBlobUrl (mime, data) {
+  const bin = atob(data)
+  const bytes = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+  return URL.createObjectURL(new Blob([bytes], { type: mime }))
+}
 
 export const useSessionStore = defineStore('session', {
   state: () => ({
@@ -38,6 +46,7 @@ export const useSessionStore = defineStore('session', {
     error: null,
     url: null,
     room: null, // state view from the server
+    mapImage: { id: null, url: null }, // uploaded map image, fetched once per id
     hosting: false,
     hostLocked: false,
     hostAddresses: [],
@@ -78,7 +87,7 @@ export const useSessionStore = defineStore('session', {
         password
       })
 
-      socket.on('state', s => { this.room = s })
+      socket.on('state', s => { this.room = s; this.syncMapImage() })
       socket.on('kicked', ({ message } = {}) => {
         this.error = message || 'คุณถูก GM เชิญออกจากห้อง'
         this.status = 'error'
@@ -105,6 +114,7 @@ export const useSessionStore = defineStore('session', {
             if (this.playerTest && res.state.isGm) throw new Error('ให้ GM เปิดโต๊ะก่อน แล้วลองเข้าร่วมอีกครั้ง')
             this.room = res.state
             this.status = 'connected'
+            this.syncMapImage()
             if (first) { first = false; resolve() }
           } catch (err) {
             this.status = 'error'
@@ -132,6 +142,23 @@ export const useSessionStore = defineStore('session', {
       }
       this.room = null
       if (this.status !== 'error') this.status = 'idle'
+    },
+
+    /** Fetch the room's uploaded map image when it changes (the state only carries its id). */
+    async syncMapImage () {
+      const id = this.room?.map?.artwork === 'custom' ? this.room.map.custom?.id : null
+      if (!id || this.mapImage.id === id || mapImageLoading === id || !socket?.connected) return
+      mapImageLoading = id
+      try {
+        const res = await socket.timeout(60000).emitWithAck('map-image', id)
+        if (!res.ok || res.id !== id) return
+        if (this.mapImage.url) URL.revokeObjectURL(this.mapImage.url)
+        this.mapImage = { id, url: base64ToBlobUrl(res.mime, res.data) }
+      } catch {
+        // retried with the next state update
+      } finally {
+        if (mapImageLoading === id) mapImageLoading = null
+      }
     },
 
     /** Send an action to the server. Throws with the server's (Thai) error message on failure. */

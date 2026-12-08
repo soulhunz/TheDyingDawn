@@ -10,39 +10,74 @@ export const TERRAIN = {
 }
 
 export const TERRAIN_PRESETS = {
-  worldAtlas: 'แผนที่โลก The Dying Dawn (ภาพรวม)',
-  northernRealm: 'ภาคเหนือ · เมืองหลวงและเทือกเขา (ภาพแผนที่)',
-  northernCapital: 'ภาคเหนือ · แผนที่ขนาดใหญ่',
+  northernRealm: 'ภาคเหนือ · ป้อมชายแดนหิมะ',
   southernExpanse: 'ภาคใต้ · ทะเลทรายเกลือ',
   easternRifts: 'ภาคตะวันออก · เขตรอยแยก',
-  westernIsles: 'ภาคตะวันตก · หมู่เกาะเฟืองสมุทร',
-  worldTree: 'ใจกลางโลก · ต้นไม้แห่งชีวิต',
-  northernVillage: 'หมู่บ้านป่าเหนือ (ภาพแผนที่)',
-  grove: 'ป่าต้นไม้แห่งชีวิต',
-  islands: 'หมู่เกาะเฟืองสมุทร',
-  flats: 'ทะเลทรายเกลือ',
-  riftlands: 'เขตรอยแยก'
+  westernIsles: 'หมู่เกาะ',
+  worldTree: 'ใจกลางโลก · ต้นไม้แห่งชีวิต'
 }
 
-const REGIONAL_ARTWORK = { cols: 480, rows: 270 }
+// Default image pixels per cell for bundled artwork.
+export const ARTWORK_CELL_PIXELS = 10
+const ARTWORK_PIXELS = {
+  northernRealm: [1440, 810, 60],
+  southernExpanse: [240, 135],
+  easternRifts: [240, 135],
+  westernIsles: [1440, 810, 60],
+  worldTree: [240, 135]
+}
 
-export const ARTWORK_SIZE = {
-  worldAtlas: { cols: 120, rows: 68 },
+export const ARTWORK_SIZE = Object.fromEntries(Object.entries(ARTWORK_PIXELS).map(([id, [width, height, cellPixels = ARTWORK_CELL_PIXELS]]) => [
+  id, { width, height, cellPixels, cols: Math.ceil(width / cellPixels), rows: Math.ceil(height / cellPixels) }
+]))
+
+const REGIONAL_ARTWORK = { cols: 480, rows: 270 }
+const LEGACY_ARTWORK_SIZE = {
   northernRealm: { cols: 120, rows: 68 },
-  northernCapital: REGIONAL_ARTWORK,
   southernExpanse: REGIONAL_ARTWORK,
   easternRifts: REGIONAL_ARTWORK,
   westernIsles: REGIONAL_ARTWORK,
-  worldTree: REGIONAL_ARTWORK,
-  northernVillage: { cols: 42, rows: 24 }
+  worldTree: REGIONAL_ARTWORK
 }
 
-export const WORLD_REGIONS = {
-  north: { artwork: 'northernCapital', label: 'เหนือ · เขตอุดมสมบูรณ์', obstacles: 'ป่าทึบ ลำน้ำ น้ำตก และทางผ่านภูเขา', x: 0.37, y: 0.04, w: 0.44, h: 0.40 },
-  south: { artwork: 'southernExpanse', label: 'ใต้ · แผ่นดินแห้งผาก', obstacles: 'ทะเลทรายเกลือ หุบเหว และซากโบราณ', x: 0.33, y: 0.53, w: 0.47, h: 0.44 },
-  east: { artwork: 'easternRifts', label: 'ตะวันออก · เขตรอยแยก', obstacles: 'รอยแยกมิติ ลาวา และทางข้ามระหว่างผาลอย', x: 0.66, y: 0.18, w: 0.33, h: 0.61 },
-  west: { artwork: 'westernIsles', label: 'ตะวันตก · หมู่เกาะและทะเล', obstacles: 'ช่องแคบ โขดหิน และเส้นทางระหว่างเกาะ', x: 0.01, y: 0.15, w: 0.35, h: 0.65 },
-  center: { artwork: 'worldTree', label: 'ใจกลางโลก · ต้นไม้แห่งชีวิต', obstacles: 'รากไม้ใหญ่ ทางข้ามลำธาร และชั้นน้ำตก', x: 0.35, y: 0.23, w: 0.31, h: 0.37 }
+// GM-uploaded map image: the grid comes from image size / pixels per cell
+export const CUSTOM_ARTWORK = 'custom'
+export const UPLOAD_LIMITS = {
+  types: ['image/webp', 'image/png', 'image/jpeg'],
+  maxBytes: 3 * 1024 * 1024, // after the app re-encodes the image
+  maxFileBytes: 20 * 1024 * 1024, // file picked by the GM
+  maxSide: 4096, // the app downscales bigger images before sending (the grid stays the same)
+  defaultCellPixels: ARTWORK_CELL_PIXELS,
+  minCellPixels: 5,
+  maxCellPixels: 300,
+  minCells: 6
+}
+
+/** Grid for an uploaded image, or null if it doesn't fit the map limits. */
+export function customArtworkSize (width, height, cellPixels) {
+  const L = UPLOAD_LIMITS
+  if (![width, height, cellPixels].every(Number.isInteger)) return null
+  if (width < 1 || height < 1 || width > 30000 || height > 30000) return null
+  if (cellPixels < L.minCellPixels || cellPixels > L.maxCellPixels) return null
+  const cols = Math.round(width / cellPixels)
+  const rows = Math.round(height / cellPixels)
+  if (cols < L.minCells || rows < L.minCells || cols > MAP_LIMITS.cols || rows > MAP_LIMITS.rows) return null
+  return { width, height, cellPixels, cols, rows }
+}
+
+export function mapArtworkSize ({ artwork, imageGrid, custom }) {
+  if (artwork === CUSTOM_ARTWORK) return custom ? customArtworkSize(custom.width, custom.height, custom.cellPixels) ?? undefined : undefined
+  if (!Object.hasOwn(ARTWORK_SIZE, artwork)) return undefined
+  return imageGrid ? ARTWORK_SIZE[artwork] : LEGACY_ARTWORK_SIZE[artwork]
+}
+
+export function mapGridLimits (map) {
+  const artwork = mapArtworkSize(map)
+  if (!artwork) return MAP_LIMITS
+  if (map.imageGrid) return artwork
+  return map.areaLocked
+    ? { cols: Math.min(MAP_LIMITS.cols, artwork.cols), rows: Math.min(MAP_LIMITS.rows, artwork.rows) }
+    : MAP_LIMITS
 }
 
 export function terrainArtwork (preset) {
@@ -59,44 +94,4 @@ export function terrainWithin (tiles, cols, rows, visible = () => true) {
     }
   }
   return result
-}
-
-export function terrainPreset (preset, cols, rows) {
-  const tiles = {}
-  for (let y = 0; y < rows; y++) {
-    for (let x = 0; x < cols; x++) {
-      const u = (x + 0.5) / cols
-      const v = (y + 0.5) / rows
-      const wave = Math.sin(v * Math.PI * 2) * 0.11
-      const noise = ((x * 23 + y * 31 + x * y * 7) % 19) / 19
-      let kind
-      switch (preset) {
-        case 'grove':
-          if (Math.abs(u - 0.69 - wave) < 0.055 && Math.abs(v - 0.55) > 0.055) kind = 'water'
-          else if (Math.abs(v - 0.55) < 0.055) kind = 'path'
-          else if (v < 0.16 && noise > 0.4) kind = 'rock'
-          else if (noise > 0.38 && Math.hypot(u - 0.45, v - 0.55) > 0.2) kind = 'forest'
-          break
-        case 'islands': {
-          const main = Math.hypot((u - 0.37) * 1.1, v - 0.48)
-          const smaller = Math.hypot(u - 0.77, (v - 0.62) * 0.85)
-          if (main > 0.28 && smaller > 0.16) kind = 'water'
-          else if (main > 0.22 && smaller > 0.12) kind = 'sand'
-          else if (noise > 0.63) kind = 'forest'
-          else if (Math.abs(v - 0.53) < 0.055) kind = 'path'
-          break
-        }
-        case 'flats':
-          kind = Math.abs(u - 0.47 - wave) < 0.075 ? 'path' : noise > 0.83 ? 'rock' : 'sand'
-          break
-        case 'riftlands':
-          if (Math.abs(u - 0.52 - wave * 1.6) < 0.09 && Math.abs(v - 0.5) > 0.085) kind = 'rift'
-          else if (Math.abs(v - 0.5) < 0.06) kind = 'path'
-          else if (noise > 0.55) kind = 'rock'
-          break
-      }
-      if (kind) tiles[`${x},${y}`] = kind
-    }
-  }
-  return tiles
 }

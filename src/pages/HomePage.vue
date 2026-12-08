@@ -36,6 +36,9 @@
       </div>
     </div>
 
+    <q-btn unelevated no-caps icon="person_search" label="ดูข้อมูลตัวละคร"
+      class="room-card character-menu" to="/characters" />
+
     <q-dialog v-model="modeOpen" :persistent="Boolean(busy)" aria-labelledby="room-mode-title">
         <q-card v-if="mode === 'host'" flat class="room-card room-dialog">
           <q-card-section class="room-card-heading">
@@ -391,6 +394,18 @@ function copy (text) {
 .room-choice-copy strong { color: var(--room-accent); font-size: clamp(1rem, 2vw, 1.22rem); }
 .room-choice-copy span { color: #d0c3b5; font-size: .84rem; }
 .room-choice-arrow { color: var(--room-accent); }
+.character-menu {
+  position: absolute;
+  z-index: 2;
+  right: max(16px, env(safe-area-inset-right));
+  bottom: max(16px, env(safe-area-inset-bottom));
+  min-height: 44px;
+  border: 1px solid var(--room-border);
+  border-radius: 8px;
+  color: var(--room-accent);
+  background: var(--dawn-wood);
+  font-weight: 700;
+}
 .room-dialog { width: 550px; max-width: calc(100vw - 32px); overflow-y: auto; }
 .room-card-heading {
   display: flex;
@@ -435,6 +450,7 @@ function copy (text) {
   .lobby-hero p { margin-top: 4px; }
   .lobby-profile { margin-bottom: 8px; padding: 6px 10px; }
   .room-choice { min-height: 56px; padding-block: 4px; }
+  .lobby-content { padding-bottom: 70px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .lobby::before, .lobby::after { animation: none; opacity: .46; }
