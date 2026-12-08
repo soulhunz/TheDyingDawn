@@ -68,9 +68,20 @@ export const useSessionStore = defineStore('session', {
       })
 
       socket.on('state', s => { this.room = s })
+      socket.on('kicked', ({ message } = {}) => {
+        this.error = message || 'คุณถูก GM เชิญออกจากห้อง'
+        this.status = 'error'
+      })
       socket.io.on('reconnect_attempt', () => { this.status = 'reconnecting' })
       socket.on('disconnect', reason => {
         if (reason === 'io client disconnect') return
+        // the server closed this connection (kicked, or the same player joined from elsewhere): no auto-reconnect
+        if (reason === 'io server disconnect') {
+          this.status = 'error'
+          this.error ??= 'ห้องตัดการเชื่อมต่อ (อาจมีการเข้าห้องด้วยตัวตนนี้จากที่อื่น)'
+          this.room = null
+          return
+        }
         this.status = 'reconnecting'
       })
 
@@ -145,6 +156,18 @@ export const useSessionStore = defineStore('session', {
       if (!window.dawnHost?.saveInfo) return null
       return window.dawnHost.saveInfo()
     },
+
+    // ---- named save slots on the host (Electron only) ----
+    async hostCall (method, ...args) {
+      if (!window.dawnHost?.[method]) throw new Error('ช่องเซฟใช้ได้ในแอป Electron ของเจ้าของห้องเท่านั้น')
+      const res = await window.dawnHost[method](...args)
+      if (!res.ok) throw new Error(res.error)
+      return res
+    },
+    async listSlots () { return (await this.hostCall('listSlots')).slots },
+    saveSlot (name) { return this.hostCall('saveSlot', name) },
+    loadSlot (file) { return this.hostCall('loadSlot', file) },
+    deleteSlot (file) { return this.hostCall('deleteSlot', file) },
 
     async refreshHostStatus () {
       if (!window.dawnHost) return

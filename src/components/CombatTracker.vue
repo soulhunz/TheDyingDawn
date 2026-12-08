@@ -15,6 +15,9 @@
           {{ tokens[o.tokenId]?.name }}
         </q-chip>
       </div>
+      <q-chip v-if="settings?.enforceTurnMove" dense outline color="grey-5" icon="directions_walk" class="q-ml-sm">
+        เดินแล้ว {{ combat.moveUsed ?? 0 }} ช่อง
+      </q-chip>
       <q-btn v-if="canAdvance" dense unelevated color="primary" icon="skip_next" label="จบเทิร์น" no-caps class="q-ml-sm" @click="$emit('act', 'combat:next')" />
       <q-btn v-if="isGm" dense flat color="negative" icon="flag" class="q-ml-xs" @click="$emit('act', 'combat:end')"><q-tooltip>จบการต่อสู้</q-tooltip></q-btn>
     </template>
@@ -33,6 +36,7 @@ import { computed } from 'vue'
 const props = defineProps({
   combat: { type: Object, required: true },
   tokens: { type: Object, required: true },
+  settings: { type: Object, default: null },
   isGm: { type: Boolean, default: false },
   me: { type: String, default: null }
 })

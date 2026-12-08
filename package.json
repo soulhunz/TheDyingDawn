@@ -16,6 +16,7 @@
     "postinstall": "quasar prepare --silent"
   },
   "dependencies": {
+    "@3d-dice/dice-box-threejs": "^0.0.12",
     "@quasar/extras": "^2.1.0",
     "papaparse": "^5.7.1",
     "pinia": "^4.1.0",

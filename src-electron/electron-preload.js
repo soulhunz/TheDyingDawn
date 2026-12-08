@@ -15,6 +15,10 @@ contextBridge.exposeInMainWorld('dawnHost', {
   saveInfo: () => ipcRenderer.invoke('host:saveInfo'),
   startTunnel: () => ipcRenderer.invoke('tunnel:start'),
   stopTunnel: () => ipcRenderer.invoke('tunnel:stop'),
+  listSlots: () => ipcRenderer.invoke('slots:list'),
+  saveSlot: name => ipcRenderer.invoke('slots:save', { name }),
+  loadSlot: file => ipcRenderer.invoke('slots:load', { file }),
+  deleteSlot: file => ipcRenderer.invoke('slots:delete', { file }),
   /** subscribe to tunnel progress ({stage, percent}); returns an unsubscribe function */
   onTunnelProgress: cb => {
     const listener = (_e, p) => cb(p)

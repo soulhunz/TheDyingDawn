@@ -12,6 +12,12 @@
         <q-btn v-if="isGm" flat round dense :icon="token.hidden ? 'visibility_off' : 'visibility'" @click="patch({ hidden: !token.hidden })">
           <q-tooltip>{{ token.hidden ? 'แสดงให้ผู้เล่นเห็น' : 'ซ่อนจากผู้เล่น' }}</q-tooltip>
         </q-btn>
+        <q-btn v-if="isGm" flat round dense :icon="token.locked ? 'lock' : 'lock_open'" :color="token.locked ? 'primary' : undefined" @click="patch({ locked: !token.locked })">
+          <q-tooltip>{{ token.locked ? 'ปลดล็อก (ผู้เล่นขยับได้)' : 'ล็อกตำแหน่ง (ผู้เล่นขยับไม่ได้)' }}</q-tooltip>
+        </q-btn>
+        <q-btn v-if="isGm && token.kind !== 'pc'" flat round dense icon="content_copy" @click="$emit('act', 'token:duplicate', { id: token.id })">
+          <q-tooltip>คัดลอกโทเคน</q-tooltip>
+        </q-btn>
         <q-btn v-if="canControl" flat round dense icon="delete" color="negative" @click="$emit('act', 'token:remove', { id: token.id })" />
       </div>
 
@@ -35,6 +41,28 @@
           :options="CONDITIONS" label="สถานะ" style="min-width: 120px; max-width: 200px" @update:model-value="patch({ conditions: $event })"
         />
       </div>
+      <div v-if="derived" class="text-caption text-dim q-mt-xs">ความเร็ว {{ derived.speed }} ช่อง/เทิร์น</div>
+
+      <q-expansion-item v-if="isGm" dense dense-toggle icon="tune" label="ตั้งค่าโทเคน (GM)" class="q-mt-sm rounded-borders" header-class="text-primary">
+        <div class="q-pa-xs q-gutter-y-sm">
+          <q-select
+            :model-value="token.size ?? 1" :options="SIZE_OPTIONS" dense outlined dark emit-value map-options label="ขนาดบนแผนที่"
+            @update:model-value="patch({ size: $event })"
+          />
+          <div class="row q-col-gutter-xs">
+            <q-input
+              v-for="f in VISION_FIELDS" :key="f.key" :model-value="token[f.key] ?? 0" class="col-4" dense outlined dark type="number"
+              min="0" max="60" :label="f.label" @change="v => patch({ [f.key]: Number(v) || 0 })"
+            >
+              <q-tooltip>{{ f.tip }}</q-tooltip>
+            </q-input>
+          </div>
+          <q-input
+            v-model="gmNotes" type="textarea" autogrow dense outlined dark maxlength="1000" label="บันทึกลับของ GM (ผู้เล่นไม่เห็น)"
+            @blur="gmNotes !== (token.gmNotes ?? '') && patch({ gmNotes })"
+          />
+        </div>
+      </q-expansion-item>
     </q-card-section>
 
     <template v-if="canControl && !token.down">
@@ -98,9 +126,21 @@ const KIND_TH = { pc: 'ผู้เล่น', npc: 'NPC', monster: 'มอน�
 const KIND_COLOR = { combat: 'deep-orange-4', support: 'teal-4', passive: 'blue-grey-4', ultimate: 'purple-4' }
 const CONDITIONS = ['ติดพิษ', 'ติดไฟ', 'มึนงง', 'ติดตรึง', 'ตาบอด', 'หวาดกลัว', 'ล่องหน', 'เสริมพลัง', 'โล่ป้องกัน']
 
+const SIZE_OPTIONS = [
+  { label: '1×1 (ปกติ)', value: 1 }, { label: '2×2 (ใหญ่)', value: 2 },
+  { label: '3×3 (ใหญ่มาก)', value: 3 }, { label: '4×4 (มหึมา)', value: 4 }
+]
+const VISION_FIELDS = [
+  { key: 'sight', label: 'ระยะมอง', tip: 'มองเห็นได้ไกลกี่ช่อง (0 = ไม่จำกัด)' },
+  { key: 'darkvision', label: 'มองในมืด', tip: 'มองเห็นในความมืดได้กี่ช่อง (0 = ไม่มี)' },
+  { key: 'light', label: 'แสง', tip: 'ส่องแสงรัศมีกี่ช่อง เช่น ถือคบเพลิง = 4 (0 = ไม่มี)' }
+]
+
 const hpDelta = ref(5)
 const conditions = ref([])
+const gmNotes = ref('')
 watch(() => props.token?.conditions, v => { conditions.value = [...(v ?? [])] }, { immediate: true })
+watch(() => [props.token?.id, props.token?.gmNotes], () => { gmNotes.value = props.token?.gmNotes ?? '' }, { immediate: true })
 
 const derived = computed(() => (props.character ? deriveCharacter(props.character) : null))
 const targetOptions = computed(() => props.tokens

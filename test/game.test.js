@@ -4,9 +4,80 @@ import { readFile } from 'node:fs/promises'
 import { roll, parseDice, isValidDice, naturalD20 } from '../src/game/dice.js'
 import {
   deriveCharacter, sanitizeCharacter, characterFromNovel, skillKind, tierNumber, rankNumber,
-  levelFromXp, maxTierForLevel, skillDamageDice, isHealingSkill, newCharacter
+  levelFromXp, maxTierForLevel, skillDamageDice, isHealingSkill, newCharacter, playerCharacterError, RACE_TRAITS
 } from '../src/game/rules.js'
 import { normalizeRows, parseCsv, splitName } from '../src/game/sheet.js'
+import { decodeFog, encodeFog, fillFog, resizeFog, getCell, setCell, isAreaRevealed } from '../src/game/fog.js'
+import { computeVision, hasLineOfSight, moveBlocked, wallsSeen, blocking } from '../src/game/vision.js'
+import { diceFaces } from '../src/game/dice.js'
+import { diceNotation } from '../src/game/dice3d.js'
+
+test('dice3d: notation forces the server-decided faces', () => {
+  assert.equal(diceNotation([{ sides: 20, value: 17 }]), '1d20@17')
+  assert.equal(
+    diceNotation([{ sides: 20, value: 3 }, { sides: 6, value: 4 }, { sides: 20, value: 15 }]),
+    '2d20+1d6@3,15,4'
+  )
+  assert.equal(diceNotation([{ sides: 100, value: 37 }]), '1d100+1d10@30,7')
+  assert.equal(diceNotation([{ sides: 100, value: 100 }]), '1d100+1d10@100,10')
+  assert.equal(diceNotation([{ sides: 100, value: 5 }]), '1d100+1d10@100,5')
+  assert.equal(diceNotation([{ sides: 7, value: 3 }]), null)
+  assert.equal(diceNotation(Array.from({ length: 13 }, () => ({ sides: 6, value: 1 }))), null)
+  assert.equal(diceNotation([]), null)
+})
+
+test('vision: walls block sight and movement, open doors do not', () => {
+  const wall = { x1: 5, y1: 0, x2: 5, y2: 10 }
+  assert.equal(hasLineOfSight(2.5, 2.5, 7.5, 2.5, [wall]), false)
+  assert.equal(hasLineOfSight(2.5, 2.5, 4.5, 8.5, [wall]), true)
+  const door = { ...wall, door: true, open: true }
+  assert.equal(blocking([door]).length, 0)
+  assert.equal(moveBlocked({ x: 2, y: 2 }, { x: 7, y: 2 }, [wall]), true)
+  assert.equal(moveBlocked({ x: 2, y: 2 }, { x: 7, y: 2 }, [door]), false)
+
+  const bits = computeVision({ cols: 10, rows: 10, walls: [wall], viewers: [{ x: 2, y: 2 }] })
+  assert.equal(getCell(bits, 10, 4, 2), 1)
+  assert.equal(getCell(bits, 10, 7, 2), 0, 'behind the wall')
+  assert.equal(getCell(bits, 10, 4, 9), 1)
+})
+
+test('vision: darkness, light sources, darkvision and sight range', () => {
+  const base = { cols: 20, rows: 10, ambient: 'dark' }
+  let bits = computeVision({ ...base, viewers: [{ x: 2, y: 2 }] })
+  assert.equal(getCell(bits, 20, 2, 2), 1, 'own cell always known')
+  assert.equal(getCell(bits, 20, 3, 2), 0, 'dark without light')
+
+  bits = computeVision({ ...base, viewers: [{ x: 2, y: 2, darkvision: 2 }] })
+  assert.equal(getCell(bits, 20, 4, 2), 1)
+  assert.equal(getCell(bits, 20, 6, 2), 0)
+
+  // a torch far away lights its area, which the viewer can see from the dark
+  bits = computeVision({ ...base, viewers: [{ x: 2, y: 2 }], lights: [{ x: 12, y: 2, light: 2 }] })
+  assert.equal(getCell(bits, 20, 13, 2), 1)
+  assert.equal(getCell(bits, 20, 8, 2), 0)
+  // ...but not through a wall around the light
+  bits = computeVision({ ...base, walls: [{ x1: 10, y1: 0, x2: 10, y2: 10 }], viewers: [{ x: 2, y: 2 }], lights: [{ x: 12, y: 2, light: 2 }] })
+  assert.equal(getCell(bits, 20, 13, 2), 0)
+
+  bits = computeVision({ cols: 20, rows: 10, viewers: [{ x: 0, y: 0, sight: 3 }] })
+  assert.equal(getCell(bits, 20, 3, 0), 1)
+  assert.equal(getCell(bits, 20, 6, 0), 0)
+})
+
+test('vision: walls are known only next to seen cells; dice faces mark dropped dice', () => {
+  const bits = new Uint8Array(Math.ceil(100 / 8))
+  setCell(bits, 10, 1, 1, true)
+  const near = { id: 'a', x1: 2, y1: 0, x2: 2, y2: 3 }
+  const far = { id: 'b', x1: 8, y1: 5, x2: 8, y2: 9 }
+  assert.deepEqual(wallsSeen([near, far], bits, 10, 10).map(w => w.id), ['a'])
+
+  const vals = [0, 0.99, 0.5, 0.2]
+  let i = 0
+  const r = roll('4d6kh3', { rng: () => vals[i++] })
+  const faces = diceFaces(r)
+  assert.equal(faces.length, 4)
+  assert.deepEqual(faces.filter(f => !f.kept).map(f => f.value), [1])
+})
 
 // deterministic rng cycling through given values
 const seq = (...vals) => { let i = 0; return () => vals[i++ % vals.length] }
@@ -81,6 +152,53 @@ test('sheet snapshot: normalized and usable', async () => {
   assert.equal(pc.raceId, 'RAC01')
   assert.equal(pc.source, 'SRC-TEC')
   assert.ok(pc.skills.length > 0 && pc.skills.every(s => s.tier === 1))
+})
+
+test('rules: race bonuses, speed and skill slots', () => {
+  const base = { ...newCharacter(), source: 'SRC-AUR', abilities: { str: 16, dex: 14, con: 14, int: 8, wis: 10, cha: 10 } }
+  const human = deriveCharacter(base)
+  const giant = deriveCharacter({ ...base, raceId: 'RAC06' })
+  assert.equal(human.maxSkills, 4)
+  assert.equal(human.speed, 6)
+  assert.equal(giant.maxHp, human.maxHp + RACE_TRAITS.RAC06.hp)
+  assert.equal(giant.speed, 5)
+  assert.equal(giant.maxSkills, 3)
+  assert.equal(deriveCharacter({ ...base, raceId: 'RAC11' }).ac, human.ac + 2)
+  assert.equal(deriveCharacter({ ...base, raceId: 'RAC02' }).initiative, human.initiative + 2)
+  for (let i = 1; i <= 20; i++) assert.ok(RACE_TRAITS[`RAC${String(i).padStart(2, '0')}`]?.note, `RAC${i} has a trait`)
+})
+
+test('rules: numeric tiers survive re-sanitizing; inventory is cleaned', () => {
+  assert.equal(tierNumber(3), 3)
+  assert.equal(tierNumber('2'), 2)
+  const once = sanitizeCharacter({ level: 5, skills: [{ id: 'X', name: 'x', category: 'Active / Combat', tier: 'Tier 3' }] })
+  assert.equal(sanitizeCharacter(once).skills[0].tier, 3)
+  const inv = sanitizeCharacter({ inventory: [{ name: 'ยา', qty: 3 }, { name: '' }, { name: 'x'.repeat(99), qty: -4, id: '<b>' }] }).inventory
+  assert.equal(inv.length, 2)
+  assert.equal(inv[1].name.length, 60)
+  assert.equal(inv[1].qty, 0)
+  assert.match(inv[1].id, /^[\w-]+$/)
+  assert.equal(playerCharacterError(sanitizeCharacter({ abilities: { str: 2 } }), { isNew: true }), 'ค่าสถานะเริ่มต้นต้องอยู่ระหว่าง 3–18')
+  assert.equal(playerCharacterError(sanitizeCharacter({ abilities: { str: 2 } }), { isNew: false }), null, 'stats only checked on creation')
+})
+
+test('fog: bit packing, fill, resize and area checks', () => {
+  const bits = decodeFog(fillFog(10, 7, false), 10, 7)
+  assert.equal(bits.length, 9)
+  setCell(bits, 10, 9, 6, true)
+  setCell(bits, 10, 0, 0, true)
+  const again = decodeFog(encodeFog(bits), 10, 7)
+  assert.equal(getCell(again, 10, 9, 6), 1)
+  assert.equal(getCell(again, 10, 8, 6), 0)
+  assert.ok(isAreaRevealed(again, 10, 8, 5, 2), '2x2 token touching a revealed cell is visible')
+  assert.ok(!isAreaRevealed(again, 10, 4, 4, 1))
+  const all = decodeFog(fillFog(10, 7, true), 10, 7)
+  assert.equal(getCell(all, 10, 5, 5), 1)
+  const grown = decodeFog(resizeFog(encodeFog(bits), 10, 7, 12, 8), 12, 8)
+  assert.equal(getCell(grown, 12, 9, 6), 1)
+  assert.equal(getCell(grown, 12, 0, 0), 1)
+  assert.equal(getCell(grown, 12, 10, 6), 0)
+  assert.equal(decodeFog('%%not-base64%%', 4, 4).every(b => b === 0), true)
 })
 
 test('sheet: normalizeRows skips header and section rows', () => {

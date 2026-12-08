@@ -30,11 +30,16 @@
               </div>
             </div>
 
+            <q-banner v-if="locked" dense rounded class="bg-dark text-caption">
+              <template #avatar><q-icon name="lock" color="primary" /></template>
+              เผ่า สายพลัง ค่าสถานะ และเกราะ ล็อกหลังสร้างตัวละคร — ขอให้ GM ปรับให้ได้
+            </q-banner>
             <q-select
-              v-model="c.raceId" :options="raceOptions" outlined dense dark emit-value map-options label="เผ่าพันธุ์"
+              v-model="c.raceId" :options="raceOptions" outlined dense dark emit-value map-options label="เผ่าพันธุ์" :disable="locked"
             >
               <template #prepend><q-icon name="groups" /></template>
             </q-select>
+            <div v-if="derived.raceNote" class="text-caption text-primary"><q-icon name="auto_awesome" /> โบนัสเผ่า: {{ derived.raceNote }}</div>
             <q-input v-model="c.subrace" outlined dense dark label="เผ่าย่อย / รายละเอียด" maxlength="60" />
             <q-expansion-item v-if="race" dense dense-toggle icon="info" label="ข้อมูลเผ่า" class="rounded-borders" header-class="text-primary">
               <div class="q-pa-sm text-body2">
@@ -49,9 +54,9 @@
               <div class="row q-col-gutter-xs">
                 <div v-for="(meta, id) in SOURCES" :key="id" class="col-6 col-sm-4">
                   <q-card
-                    flat bordered class="cursor-pointer q-pa-sm full-height"
+                    flat bordered class="q-pa-sm full-height" :class="locked ? 'source-locked' : 'cursor-pointer'"
                     :style="c.source === id ? `border-color:${meta.color}; background: ${meta.color}22` : ''"
-                    @click="setSource(id)"
+                    @click="!locked && setSource(id)"
                   >
                     <div class="row items-center no-wrap">
                       <q-icon :name="meta.icon" :style="{ color: meta.color }" size="22px" class="q-mr-xs" />
@@ -67,9 +72,26 @@
             <div class="row q-col-gutter-sm">
               <q-input v-model.number="c.level" :disable="!canEditProgress" class="col-4" type="number" outlined dense dark label="เลเวล" min="1" max="20" />
               <q-input v-model.number="c.xp" :disable="!canEditProgress" class="col-4" type="number" outlined dense dark label="XP" min="0" />
-              <q-input v-model.number="c.armor" class="col-4" type="number" outlined dense dark label="เกราะ (+AC)" min="0" max="10" />
+              <q-input
+                v-model.number="c.armor" :disable="locked" class="col-4" type="number" outlined dense dark label="เกราะ (+AC)" min="0"
+                :max="isGm ? 10 : PLAYER_START_ARMOR_MAX" :hint="!isGm && !c.id ? `เริ่มได้ไม่เกิน +${PLAYER_START_ARMOR_MAX}` : undefined"
+              />
             </div>
             <q-input v-model="c.notes" type="textarea" autogrow outlined dense dark label="ประวัติ / บันทึก" maxlength="2000" />
+
+            <div>
+              <div class="row items-center q-mb-xs">
+                <div class="text-subtitle2">สัมภาระ ({{ c.inventory.length }}/{{ MAX_INVENTORY }})</div>
+                <q-space />
+                <q-btn flat dense no-caps icon="add" label="เพิ่ม" :disable="c.inventory.length >= MAX_INVENTORY" @click="addItem" />
+              </div>
+              <div v-for="(it, i) in c.inventory" :key="it.id" class="row q-col-gutter-xs items-center q-mb-xs">
+                <q-input v-model="it.name" class="col-5" dense outlined dark maxlength="60" placeholder="ชื่อของ" />
+                <q-input v-model.number="it.qty" class="col-2" dense outlined dark type="number" min="0" />
+                <q-input v-model="it.note" class="col" dense outlined dark maxlength="200" placeholder="หมายเหตุ" />
+                <div class="col-auto"><q-btn flat dense round size="sm" icon="close" @click="c.inventory.splice(i, 1)" /></div>
+              </div>
+            </div>
           </div>
 
           <!-- right: stats and skills -->
@@ -78,13 +100,14 @@
               <div class="row items-center q-mb-xs">
                 <div class="text-subtitle2">ค่าสถานะ</div>
                 <q-space />
-                <q-btn flat dense no-caps icon="casino" label="ทอย 4d6" @click="rollStats" />
-                <q-btn flat dense no-caps icon="format_list_numbered" label="ชุดมาตรฐาน" @click="standardArray" />
+                <q-btn flat dense no-caps icon="casino" label="ทอย 4d6" :disable="locked" @click="rollStats" />
+                <q-btn flat dense no-caps icon="format_list_numbered" label="ชุดมาตรฐาน" :disable="locked" @click="standardArray" />
               </div>
               <div class="row q-col-gutter-sm">
                 <div v-for="a in ABILITIES" :key="a.key" class="col-4">
                   <q-input
-                    v-model.number="c.abilities[a.key]" type="number" outlined dense dark min="1" max="30"
+                    v-model.number="c.abilities[a.key]" :disable="locked" type="number" outlined dense dark
+                    :min="isGm ? 1 : PLAYER_ABILITY_RANGE[0]" :max="isGm ? 30 : PLAYER_ABILITY_RANGE[1]"
                     :label="`${a.short} ${a.th}`" :bg-color="a.key === SOURCES[c.source].primary ? 'brown-10' : undefined"
                   >
                     <template #append><span class="text-caption text-primary">{{ fmtMod(mod(c.abilities[a.key])) }}</span></template>
@@ -146,8 +169,8 @@ import { useDataStore } from '@/stores/data.js'
 import { splitName } from '@/game/sheet.js'
 import { roll } from '@/game/dice.js'
 import {
-  ABILITIES, SOURCES, STANDARD_ARRAY, STARTING_SKILLS, TIER_COST, newCharacter, deriveCharacter,
-  characterFromNovel, skillSnapshot, skillKind, tierNumber, mod, fmtMod, SKILL_PREFIX_TO_SOURCE
+  ABILITIES, SOURCES, STANDARD_ARRAY, TIER_COST, MAX_INVENTORY, PLAYER_ABILITY_RANGE, PLAYER_START_ARMOR_MAX,
+  newCharacter, deriveCharacter, characterFromNovel, skillSnapshot, skillKind, tierNumber, mod, fmtMod, SKILL_PREFIX_TO_SOURCE
 } from '@/game/rules.js'
 
 const props = defineProps({
@@ -160,6 +183,7 @@ const { dialogRef, onDialogHide, onDialogOK, onDialogCancel } = useDialogPluginC
 const data = useDataStore()
 const clone = v => JSON.parse(JSON.stringify(v))
 const c = reactive(clone(props.character ? { ...newCharacter(), ...props.character } : newCharacter()))
+c.inventory ??= []
 const novelPick = ref(null)
 const showAllSources = ref(false)
 
@@ -167,8 +191,10 @@ const KIND_COLOR = { combat: 'deep-orange-8', support: 'teal-8', passive: 'blue-
 const KIND_TH = { combat: 'ต่อสู้', support: 'สนับสนุน', passive: 'ติดตัว', ultimate: 'ท่าไม้ตาย' }
 
 const canEditProgress = computed(() => props.isGm)
+// players can't change race/source/stats/armor after creation (the server enforces this too)
+const locked = computed(() => Boolean(c.id) && !props.isGm)
 const derived = computed(() => deriveCharacter(c))
-const maxSkills = computed(() => STARTING_SKILLS + derived.value.level - 1)
+const maxSkills = computed(() => derived.value.maxSkills)
 const race = computed(() => data.raceById[c.raceId])
 
 const derivedStats = computed(() => [
@@ -225,10 +251,20 @@ function applyNovel (id) {
   Object.assign(c, { ...pre, id: c.id, ownerId: c.ownerId, color: c.color, notes: `${row.trait}\n${row.backstory}`.trim() })
 }
 
+let itemSeq = 0
+function addItem () {
+  c.inventory.push({ id: `i${Date.now().toString(36)}${itemSeq++}`, name: '', qty: 1, note: '' })
+}
+
 function save () {
   const out = clone(c)
+  out.inventory = out.inventory.filter(it => it.name.trim())
   out.hp = props.character ? Math.min(props.character.hp ?? derived.value.maxHp, derived.value.maxHp) : null
   out.ep = props.character ? Math.min(props.character.ep ?? derived.value.maxEp, derived.value.maxEp) : null
   onDialogOK(out)
 }
 </script>
+
+<style scoped>
+.source-locked { opacity: 0.6; cursor: not-allowed; }
+</style>

@@ -22,10 +22,52 @@
         </div>
 
         <div class="row q-col-gutter-xs items-center">
-          <q-input v-model.number="count" class="col-4" dense outlined dark type="number" min="1" max="10" label="จำนวน" />
-          <q-toggle v-model="hidden" class="col" dense label="ซ่อนจากผู้เล่น" />
+          <q-input v-model.number="count" class="col-3" dense outlined dark type="number" min="1" max="10" label="จำนวน" />
+          <q-select v-model="size" class="col-4" dense outlined dark emit-value map-options :options="sizeOptions" label="ขนาด" />
+          <q-toggle v-model="hidden" class="col" dense label="ซ่อน" />
         </div>
         <q-btn unelevated color="deep-orange-9" icon="add_location" label="วางบนแผนที่" no-caps class="full-width" :disable="!preview" @click="spawn" />
+      </div>
+    </q-expansion-item>
+
+    <!-- ENCOUNTERS -->
+    <q-expansion-item dense icon="groups_3" label="การเผชิญหน้าที่บันทึกไว้" header-class="text-primary" class="dawn-panel">
+      <div class="q-pa-sm q-gutter-y-sm">
+        <div class="row q-col-gutter-xs items-center">
+          <q-input v-model="encounterName" class="col" dense outlined dark maxlength="60" label="ชื่อชุด เช่น ซุ่มโจรท่าเรือ" />
+          <div class="col-auto">
+            <q-btn dense unelevated color="primary" icon="bookmark_add" @click="saveEncounter"><q-tooltip>บันทึกมอนสเตอร์/NPC ทั้งหมดบนแผนที่เป็นชุด</q-tooltip></q-btn>
+          </div>
+        </div>
+        <q-list v-if="room.encounters?.length" dense bordered separator class="rounded-borders">
+          <q-item v-for="e in room.encounters" :key="e.id">
+            <q-item-section>
+              <q-item-label>{{ e.name }}</q-item-label>
+              <q-item-label caption>{{ e.members.length }} ตัว · {{ e.members.map(m => m.name).slice(0, 4).join(', ') }}{{ e.members.length > 4 ? '…' : '' }}</q-item-label>
+            </q-item-section>
+            <q-item-section side>
+              <div class="row no-wrap">
+                <q-btn flat dense round size="sm" icon="add_location" color="deep-orange-4" @click="$emit('act', 'encounter:spawn', { id: e.id, x: 1, y: 1 })"><q-tooltip>วางชุดนี้บนแผนที่</q-tooltip></q-btn>
+                <q-btn flat dense round size="sm" icon="delete" color="negative" @click="$emit('act', 'encounter:delete', { id: e.id })" />
+              </div>
+            </q-item-section>
+          </q-item>
+        </q-list>
+        <div v-else class="text-caption text-dim">วางศัตรูบนแผนที่ จัดตำแหน่ง แล้วกดบันทึกเพื่อใช้ซ้ำในภายหลัง</div>
+        <q-btn outline dense color="primary" icon="visibility" label="เปิดเผยโทเคนที่ซ่อนทั้งหมด" no-caps class="full-width" :disable="!hiddenCount" @click="$emit('act', 'token:reveal', {})" />
+      </div>
+    </q-expansion-item>
+
+    <!-- GM NOTES / SECRET ROLL -->
+    <q-expansion-item dense icon="lock" label="บันทึกลับ & ทอยลับ" header-class="text-primary" class="dawn-panel">
+      <div class="q-pa-sm q-gutter-y-sm">
+        <q-input v-model="gmNotes" type="textarea" autogrow dense outlined dark maxlength="5000" label="บันทึกของ GM (ผู้เล่นไม่เห็น บันทึกไปกับเซฟ)" />
+        <q-btn outline dense color="primary" icon="save" label="บันทึกโน้ต" no-caps class="full-width" :disable="gmNotes === (room.gmNotes ?? '')" @click="$emit('act', 'gm:notes', { text: gmNotes })" />
+        <div class="row q-col-gutter-xs items-center">
+          <q-input v-model="secretExpr" class="col" dense outlined dark label="ทอยลับ เช่น 1d20+5" @keyup.enter="secretRoll" />
+          <q-input v-model="secretLabel" class="col" dense outlined dark maxlength="60" label="เพื่อ (ไม่บังคับ)" @keyup.enter="secretRoll" />
+          <div class="col-auto"><q-btn dense unelevated color="purple-8" icon="casino" :disable="!isValidDice(secretExpr)" @click="secretRoll" /></div>
+        </div>
       </div>
     </q-expansion-item>
 
@@ -50,6 +92,46 @@
           <q-input v-model.number="mapSize.rows" class="col" dense outlined dark type="number" label="สูง (ช่อง)" />
           <div class="col-auto"><q-btn dense unelevated color="primary" icon="check" @click="$emit('act', 'map:set', mapSize)" /></div>
         </div>
+
+        <div class="dawn-divider" />
+        <q-toggle :model-value="room.fog?.enabled ?? false" dense label="หมอกบังทัศนวิสัย (Fog of War)" @update:model-value="$emit('act', 'fog:set', { enabled: $event })" />
+        <template v-if="room.fog?.enabled">
+          <div class="text-caption text-dim">ใช้แปรงที่มุมขวาล่างของแผนที่เพื่อเปิด/ปิดหมอก · ศัตรูในหมอกผู้เล่นจะมองไม่เห็น</div>
+          <div class="row q-col-gutter-xs">
+            <div class="col"><q-btn outline dense no-caps color="primary" icon="cloud" label="ปิดทั้งแผนที่" class="full-width" @click="$emit('act', 'fog:reset', { revealed: false })" /></div>
+            <div class="col"><q-btn outline dense no-caps color="primary" icon="wb_sunny" label="เปิดทั้งแผนที่" class="full-width" @click="$emit('act', 'fog:reset', { revealed: true })" /></div>
+          </div>
+        </template>
+
+        <div class="dawn-divider" />
+        <q-toggle :model-value="lighting.enabled" dense label="ระบบแสงและการมองเห็น (Dynamic lighting)" @update:model-value="$emit('act', 'lighting:set', { enabled: $event })" />
+        <div class="text-caption text-dim">
+          วาดกำแพง/ประตูด้วยปุ่มมุมขวาล่างของแผนที่ · ผู้เล่นเห็นเฉพาะสิ่งที่โทเคนของปาร์ตี้มองเห็น · กำแพงกันผู้เล่นเดินทะลุเสมอ
+          <span v-if="room.walls?.length">({{ room.walls.length }} เส้น)</span>
+        </div>
+        <template v-if="lighting.enabled">
+          <q-btn-toggle
+            :model-value="lighting.ambient" spread dense no-caps unelevated toggle-color="primary" color="dark"
+            :options="[{ label: '☀️ สว่าง', value: 'light' }, { label: '🌑 มืด (ต้องมีแสง)', value: 'dark' }]"
+            @update:model-value="$emit('act', 'lighting:set', { ambient: $event })"
+          />
+          <q-toggle :model-value="lighting.shared" dense label="ปาร์ตี้แชร์การมองเห็นกัน" @update:model-value="$emit('act', 'lighting:set', { shared: $event })" />
+          <div v-if="lighting.ambient === 'dark'" class="text-caption text-dim">ในความมืด ตั้งแสง/การมองเห็นในที่มืดให้โทเคนที่แท็บ "การกระทำ" → ตั้งค่าโทเคน (GM)</div>
+        </template>
+        <q-btn
+          v-if="room.walls?.length" outline dense no-caps color="negative" icon="layers_clear" label="ลบกำแพงทั้งหมด" class="full-width"
+          @click="confirmClearWalls"
+        />
+
+        <div class="dawn-divider" />
+        <q-toggle
+          :model-value="room.settings?.enforceTurnMove ?? false" dense label="ระหว่างต่อสู้ ผู้เล่นเดินได้เฉพาะเทิร์นตัวเองและไม่เกินความเร็ว"
+          @update:model-value="$emit('act', 'settings:set', { enforceTurnMove: $event })"
+        />
+        <q-input
+          v-if="room.settings?.enforceTurnMove" v-model.number="npcSpeed" dense outlined dark type="number" min="1" max="30"
+          label="ความเร็วของโทเคนที่ไม่มีตัวละคร (ช่อง/เทิร์น)" @change="$emit('act', 'settings:set', { speed: npcSpeed })"
+        />
       </div>
     </q-expansion-item>
 
@@ -72,10 +154,38 @@
     <q-expansion-item dense icon="save" label="ห้อง & เซฟแคมเปญ" header-class="text-primary" class="dawn-panel">
       <div class="q-pa-sm q-gutter-y-sm">
         <div class="row q-col-gutter-xs">
-          <div class="col"><q-btn outline dense color="primary" icon="download" label="เซฟลงไฟล์" no-caps class="full-width" @click="$emit('export')" /></div>
+          <div class="col"><q-btn outline dense color="primary" icon="download" label="เซฟลงไฟล์" no-caps class="full-width" @click="$emit('export', { includePrivateLog })" /></div>
           <div class="col"><q-btn outline dense color="primary" icon="upload" label="โหลดไฟล์" no-caps class="full-width" @click="fileRef.click()" /></div>
         </div>
+        <q-checkbox v-model="includePrivateLog" dense label="รวมแชทกระซิบ/ทอยลับในไฟล์" class="text-caption" />
         <input ref="fileRef" type="file" accept=".json,application/json" hidden @change="onFile">
+
+        <template v-if="session.hosting">
+          <div class="dawn-divider" />
+          <div class="text-subtitle2">ช่องเซฟในเครื่องนี้</div>
+          <div class="row q-col-gutter-xs items-center">
+            <q-input v-model="slotName" class="col" dense outlined dark maxlength="60" label="ชื่อช่องเซฟ" @keyup.enter="saveSlot" />
+            <div class="col-auto"><q-btn dense unelevated color="primary" icon="save" :disable="!slotName.trim()" :loading="slotBusy" @click="saveSlot" /></div>
+          </div>
+          <q-list v-if="slots.length" dense bordered separator class="rounded-borders">
+            <q-item v-for="s in slots" :key="s.file">
+              <q-item-section>
+                <q-item-label>{{ s.name }}</q-item-label>
+                <q-item-label caption>
+                  <template v-if="s.corrupt">ไฟล์เสีย</template>
+                  <template v-else>{{ s.characters }} ตัวละคร · {{ s.tokens }} โทเคน · {{ s.savedAt ? new Date(s.savedAt).toLocaleString('th-TH') : '' }}</template>
+                </q-item-label>
+              </q-item-section>
+              <q-item-section side>
+                <div class="row no-wrap">
+                  <q-btn v-if="!s.corrupt" flat dense round size="sm" icon="restore" color="primary" @click="loadSlot(s)"><q-tooltip>โหลดช่องนี้</q-tooltip></q-btn>
+                  <q-btn flat dense round size="sm" icon="delete" color="negative" @click="deleteSlot(s)" />
+                </div>
+              </q-item-section>
+            </q-item>
+          </q-list>
+        </template>
+
         <OnlineLinkCard />
         <q-list dense bordered class="rounded-borders">
           <q-item-label header class="q-py-xs">ผู้เล่น</q-item-label>
@@ -83,7 +193,10 @@
             <q-item-section avatar><q-icon :name="p.connected ? 'circle' : 'radio_button_unchecked'" :color="p.connected ? 'positive' : 'grey'" size="12px" /></q-item-section>
             <q-item-section>{{ p.name }} <span v-if="p.id === room.gmId" class="text-primary">(GM)</span></q-item-section>
             <q-item-section v-if="p.id !== room.gmId" side>
-              <q-btn flat dense size="sm" icon="workspace_premium" @click="$emit('act', 'gm:transfer', { playerId: p.id })"><q-tooltip>มอบสิทธิ์ GM</q-tooltip></q-btn>
+              <div class="row no-wrap">
+                <q-btn flat dense size="sm" icon="workspace_premium" @click="$emit('act', 'gm:transfer', { playerId: p.id })"><q-tooltip>มอบสิทธิ์ GM</q-tooltip></q-btn>
+                <q-btn flat dense size="sm" icon="person_remove" color="negative" @click="kick(p)"><q-tooltip>เชิญออกจากห้อง</q-tooltip></q-btn>
+              </div>
             </q-item-section>
           </q-item>
         </q-list>
@@ -93,8 +206,10 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, watch } from 'vue'
+import { ref, reactive, computed, watch, onMounted } from 'vue'
+import { useQuasar } from 'quasar'
 import { useDataStore } from '@/stores/data.js'
+import { useSessionStore } from '@/stores/session.js'
 import { splitName } from '@/game/sheet.js'
 import { MONSTER_RANKS, MAP_THEMES, ISLAND_THEME, monsterStats, npcRank, fmtMod } from '@/game/rules.js'
 import { isValidDice } from '@/game/dice.js'
@@ -102,7 +217,30 @@ import OnlineLinkCard from '@/components/OnlineLinkCard.vue'
 
 const props = defineProps({ room: { type: Object, required: true } })
 const emit = defineEmits(['act', 'export', 'import'])
+const $q = useQuasar()
 const data = useDataStore()
+const session = useSessionStore()
+
+const sizeOptions = [1, 2, 3, 4].map(n => ({ label: `${n}×${n}`, value: n }))
+const size = ref(1)
+const encounterName = ref('')
+const gmNotes = ref(props.room.gmNotes ?? '')
+watch(() => props.room.gmNotes, v => { gmNotes.value = v ?? '' })
+const secretExpr = ref('1d20')
+const secretLabel = ref('')
+const npcSpeed = ref(props.room.settings?.speed ?? 6)
+watch(() => props.room.settings?.speed, v => { if (v) npcSpeed.value = v })
+const includePrivateLog = ref(false)
+const slotName = ref(props.room.name ?? '')
+const slots = ref([])
+const slotBusy = ref(false)
+const hiddenCount = computed(() => Object.values(props.room.tokens).filter(t => t.hidden).length)
+const lighting = computed(() => props.room.settings?.lighting ?? { enabled: false, ambient: 'light', shared: true })
+
+function confirmClearWalls () {
+  $q.dialog({ title: 'ลบกำแพงทั้งหมด', message: `ลบกำแพงและประตูทั้ง ${props.room.walls.length} เส้น?`, cancel: true, dark: true })
+    .onOk(() => emit('act', 'wall:clear'))
+}
 
 const spawnKind = ref('monster')
 const monsterId = ref(data.monsters[0]?.id ?? null)
@@ -150,9 +288,63 @@ function spawn () {
   const p = preview.value
   emit('act', 'token:spawn', {
     kind: p.kind, name: p.name, refId: p.refId, rank: p.rank, hp: p.hp, ac: p.ac, atk: p.atk, dmg: p.dmg, xp: p.xp,
-    count: count.value, hidden: hidden.value, x: 1, y: 1
+    count: count.value, hidden: hidden.value, size: size.value, x: 1, y: 1
   })
 }
+
+function saveEncounter () {
+  emit('act', 'encounter:save', { name: encounterName.value })
+  encounterName.value = ''
+}
+
+function secretRoll () {
+  if (!isValidDice(secretExpr.value)) return
+  emit('act', 'roll', { expr: secretExpr.value, label: secretLabel.value, secret: true })
+}
+
+function kick (p) {
+  $q.dialog({ title: 'เชิญออกจากห้อง', message: `เชิญ ${p.name} ออก? (เข้าห้องใหม่ไม่ได้จนกว่าจะเปิดห้องใหม่)`, cancel: true, dark: true })
+    .onOk(() => emit('act', 'player:kick', { playerId: p.id }))
+}
+
+// ---- host save slots (Electron) ----
+async function slotTask (fn, okMessage) {
+  slotBusy.value = true
+  try {
+    await fn()
+    if (okMessage) $q.notify({ type: 'positive', message: okMessage })
+    slots.value = await session.listSlots()
+  } catch (err) {
+    $q.notify({ type: 'negative', message: err.message })
+  } finally {
+    slotBusy.value = false
+  }
+}
+
+function saveSlot () {
+  const name = slotName.value.trim()
+  if (!name) return
+  void slotTask(() => session.saveSlot(name), `บันทึกช่อง "${name}" แล้ว`)
+}
+
+function loadSlot (s) {
+  $q.dialog({ title: 'โหลดช่องเซฟ', message: `โหลด "${s.name}"? ตัวละครและแผนที่ปัจจุบันจะถูกแทนที่ (ถ้าอยากเก็บเกมตอนนี้ไว้ ให้บันทึกเป็นช่องใหม่ก่อน)`, cancel: true, dark: true })
+    .onOk(() => slotTask(() => session.loadSlot(s.file), `โหลด "${s.name}" แล้ว`))
+}
+
+function deleteSlot (s) {
+  $q.dialog({ title: 'ลบช่องเซฟ', message: `ลบ "${s.name}" ถาวร?`, cancel: true, dark: true })
+    .onOk(() => slotTask(() => session.deleteSlot(s.file), 'ลบแล้ว'))
+}
+
+onMounted(async () => {
+  if (!session.hosting) return
+  try {
+    slots.value = await session.listSlots()
+  } catch {
+    slots.value = []
+  }
+})
 
 function onIsland (id) {
   const isl = data.islandById[id]

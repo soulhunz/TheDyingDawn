@@ -7,6 +7,7 @@
           <span class="font-title text-h6 dawn-title-glow">The Dying Dawn</span>
         </q-btn>
         <q-space />
+        <q-btn flat no-caps icon="help_outline" label="วิธีเล่น" @click="guideOpen = true" />
         <q-btn flat no-caps icon="menu_book" label="คลังข้อมูลโลก" to="/codex" />
         <q-btn
           v-if="session.connected"
@@ -19,12 +20,17 @@
     <q-page-container>
       <router-view />
     </q-page-container>
+
+    <HowToPlay v-model="guideOpen" />
   </q-layout>
 </template>
 
 <script setup>
+import { ref } from 'vue'
 import DataStatus from '@/components/DataStatus.vue'
+import HowToPlay from '@/components/HowToPlay.vue'
 import { useSessionStore } from '@/stores/session.js'
 
 const session = useSessionStore()
+const guideOpen = ref(false)
 </script>

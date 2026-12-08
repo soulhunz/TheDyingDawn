@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { Room } from '../server/room.js'
 import { createGameServer } from '../server/gameServer.js'
 import { io as connect } from 'socket.io-client'
+import { getCell } from '../src/game/fog.js'
 
 const GM = 'gm-player-0001'
 const P1 = 'player-one-0001'
@@ -163,4 +164,258 @@ test('socket.io: two clients join, act, and receive filtered state', async () =>
     b.close()
     await s2.stop()
   }
+})
+
+test('hidden tokens: HP changes, knockouts and attacks stay GM-only', () => {
+  const room = setup(() => 0.999)
+  const { id: cid } = room.handle(P1, 'character:save', { character: hero() })
+  const pc = room.handle(P1, 'token:spawnPc', { characterId: cid })
+  const { ids: [mid] } = room.handle(GM, 'token:spawn', { name: 'เงาซุ่ม', rank: 1, hidden: true })
+  room.handle(GM, 'hp:adjust', { id: mid, delta: -3 })
+  room.handle(GM, 'attack', { attackerId: mid, targetId: pc.id })
+  room.handle(GM, 'hp:adjust', { id: mid, delta: -100 })
+  assert.deepEqual(room.viewFor(P1).log.filter(e => e.text?.includes('เงาซุ่ม')), [])
+  assert.ok(room.viewFor(GM).log.filter(e => e.text?.includes('เงาซุ่ม')).length >= 4)
+})
+
+test('player view hides monster stats, GM notes and other players\' character notes', () => {
+  const room = setup()
+  const { id: c1 } = room.handle(P1, 'character:save', { character: hero({ notes: 'ความลับของเรน' }) })
+  const { ids: [mid] } = room.handle(GM, 'token:spawn', { name: 'ปู', rank: 2 })
+  room.handle(GM, 'token:update', { id: mid, patch: { gmNotes: 'อ่อนไฟ' } })
+  room.handle(GM, 'gm:notes', { text: 'บอสอยู่ชั้นสอง' })
+  room.handle(GM, 'encounter:save', { name: 'ปูยักษ์' })
+  const p2 = room.viewFor(P2)
+  const crab = p2.tokens[mid]
+  assert.equal(crab.hp, 30)
+  for (const k of ['atk', 'dmg', 'xp', 'refId', 'gmNotes']) assert.equal(k in crab, false, k)
+  assert.equal(p2.characters[c1].notes, '')
+  assert.equal(room.viewFor(P1).characters[c1].notes, 'ความลับของเรน')
+  assert.equal(p2.gmNotes, '')
+  assert.deepEqual(p2.encounters, [])
+  assert.equal(room.viewFor(GM).tokens[mid].gmNotes, 'อ่อนไฟ')
+  assert.equal(room.state.tokens[mid].atk, 5, 'room state itself is untouched')
+})
+
+test('players cannot refill EP/HP, reset ultimates or raise stats via character:save', () => {
+  const room = setup(() => 0.999)
+  const { id } = room.handle(P1, 'character:save', { character: hero() })
+  const pc = room.handle(P1, 'token:spawnPc', { characterId: id })
+  const { ids: [mid] } = room.handle(GM, 'token:spawn', { name: 'A', rank: 5 })
+  room.handle(P1, 'attack', { attackerId: pc.id, targetId: mid, skillId: 'TEC-002' })
+  room.handle(GM, 'hp:adjust', { id: pc.id, delta: -4 })
+  const before = structuredClone(room.state.characters[id])
+  room.handle(P1, 'character:save', {
+    character: {
+      ...before, name: 'เรนใหม่', hp: 999, ep: 999, ultimateUsed: false, level: 20, armor: 10,
+      source: 'SRC-MNA', raceId: 'RAC06', abilities: { ...before.abilities, dex: 30 }
+    }
+  })
+  const after = room.state.characters[id]
+  assert.equal(after.name, 'เรนใหม่', 'cosmetic edits still work')
+  for (const k of ['hp', 'ep', 'level', 'armor', 'source', 'raceId', 'abilities']) assert.deepEqual(after[k], before[k], k)
+  room.handle(GM, 'character:save', { character: { ...after, armor: 5 } })
+  assert.equal(room.state.characters[id].armor, 5, 'the GM can still change stats')
+})
+
+test('players: skill count/tier and starting stats are validated on the server', () => {
+  const room = setup()
+  const t2 = { id: 'TEC-010', name: 'ปืนใหญ่', category: 'Active / Combat', source: 'SRC-TEC', tier: 'Tier 2', effect: 'ยิง' }
+  assert.throws(() => room.handle(P1, 'character:save', { character: hero({ skills: [t2] }) }), /Tier 2/)
+  const many = [1, 2, 3, 4].map(i => ({ id: `TEC-00${i}`, name: `s${i}`, category: 'Active / Combat', source: 'SRC-TEC', tier: 'Tier 1', effect: '' }))
+  room.handle(P1, 'character:save', { character: hero({ skills: many }) }) // human: 3 + 1 race slot
+  assert.throws(() => room.handle(P1, 'character:save', { character: hero({ skills: [...many, { ...many[0], id: 'TEC-009' }] }) }), /สูงสุด 4/)
+  assert.throws(() => room.handle(P1, 'character:save', { character: hero({ abilities: { str: 20, dex: 10, con: 10, int: 10, wis: 10, cha: 10 } }) }), /3–18/)
+  assert.throws(() => room.handle(P1, 'character:save', { character: hero({ armor: 5 }) }), /เกราะ/)
+
+  const { id } = room.handle(GM, 'character:save', { character: hero({ skills: [t2], armor: 5, level: 3 }) })
+  room.handle(GM, 'character:save', { character: room.state.characters[id] })
+  assert.equal(room.state.characters[id].skills[0].tier, 2, 'tier survives a second save')
+})
+
+test('a remote player cannot take the GM seat while the GM is offline; the host machine can', () => {
+  const room = setup()
+  room.disconnect(GM)
+  room.join(P1, 'เรน', { wantGm: true })
+  assert.equal(room.state.gmId, GM)
+  room.join(P2, 'คีรา', { wantGm: true, trusted: true })
+  assert.equal(room.state.gmId, P2)
+})
+
+test('tokens: size, lock, duplicate, reveal and combat movement limits', () => {
+  const room = setup()
+  const { id: cid } = room.handle(P1, 'character:save', { character: hero() })
+  const pc = room.handle(P1, 'token:spawnPc', { characterId: cid, x: 0, y: 0 })
+  const { ids: [big] } = room.handle(GM, 'token:spawn', { name: 'ยักษ์', rank: 3, size: 3, x: 19, y: 13, hidden: true })
+  assert.deepEqual([room.state.tokens[big].x, room.state.tokens[big].y], [17, 11], 'large token kept inside the map')
+  const { id: copyId } = room.handle(GM, 'token:duplicate', { id: big })
+  assert.equal(room.state.tokens[copyId].name, 'ยักษ์ 2')
+  assert.equal(room.state.tokens[copyId].size, 3)
+  assert.throws(() => room.handle(GM, 'token:duplicate', { id: pc.id }), /ผู้เล่น/)
+  assert.throws(() => room.handle(P1, 'token:duplicate', { id: big }), /GM/)
+  room.handle(GM, 'token:reveal', {})
+  assert.equal(Object.values(room.state.tokens).filter(t => t.hidden).length, 0)
+
+  room.handle(GM, 'token:update', { id: pc.id, patch: { locked: true } })
+  assert.throws(() => room.handle(P1, 'token:move', { id: pc.id, x: 1, y: 0 }), /ล็อก/)
+  room.handle(GM, 'token:update', { id: pc.id, patch: { locked: false } })
+
+  room.handle(GM, 'settings:set', { enforceTurnMove: true })
+  room.handle(GM, 'combat:start')
+  const c = room.state.combat
+  while (c.order[c.turn].tokenId !== pc.id) room.handle(GM, 'combat:next')
+  room.handle(P1, 'token:move', { id: pc.id, x: 4, y: 0 })
+  assert.throws(() => room.handle(P1, 'token:move', { id: pc.id, x: 7, y: 0 }), /อีก 2 ช่อง/)
+  room.handle(P1, 'token:move', { id: pc.id, x: 6, y: 1 })
+  room.handle(GM, 'combat:next')
+  assert.throws(() => room.handle(P1, 'token:move', { id: pc.id, x: 5, y: 1 }), /เทิร์นของตัวเอง/)
+  room.handle(GM, 'token:move', { id: pc.id, x: 0, y: 0 })
+  assert.equal(room.state.tokens[pc.id].x, 0, 'the GM is never limited')
+})
+
+test('GM can kick a player; they cannot rejoin until the room restarts', () => {
+  const room = setup()
+  assert.throws(() => room.handle(P1, 'player:kick', { playerId: P2 }), /GM/)
+  assert.throws(() => room.handle(GM, 'player:kick', { playerId: GM }), /GM/)
+  assert.equal(room.handle(GM, 'player:kick', { playerId: P2 }).kickedId, P2)
+  assert.equal(room.state.players[P2].connected, false)
+  assert.throws(() => room.join(P2, 'คีรา'), /เชิญออก/)
+})
+
+test('encounters: save the monsters on the map and spawn them again', () => {
+  const room = setup()
+  room.handle(GM, 'token:spawn', { name: 'โจร', rank: 1, count: 3, x: 2, y: 3 })
+  const { id } = room.handle(GM, 'encounter:save', { name: 'ซุ่มโจร' })
+  for (const t of Object.values(room.state.tokens)) room.handle(GM, 'token:remove', { id: t.id })
+  const { ids } = room.handle(GM, 'encounter:spawn', { id, x: 10, y: 5 })
+  assert.deepEqual(ids.map(i => [room.state.tokens[i].x, room.state.tokens[i].y]), [[10, 5], [11, 5], [12, 5]])
+  assert.deepEqual(ids.map(i => room.state.tokens[i].hp), [12, 12, 12])
+  room.handle(GM, 'encounter:delete', { id })
+  assert.equal(room.state.encounters.length, 0)
+})
+
+test('fog of war: players only see creatures on revealed cells; PCs stay visible', () => {
+  const room = setup()
+  const { id: cid } = room.handle(P1, 'character:save', { character: hero() })
+  const pc = room.handle(P1, 'token:spawnPc', { characterId: cid, x: 0, y: 0 })
+  const { ids: [m] } = room.handle(GM, 'token:spawn', { name: 'หมาป่า', rank: 1, x: 5, y: 5 })
+  room.handle(GM, 'fog:set', { enabled: true })
+  assert.ok(room.viewFor(P2).tokens[pc.id])
+  assert.equal(room.viewFor(P2).tokens[m], undefined)
+  assert.ok(room.viewFor(GM).tokens[m])
+  room.handle(GM, 'hp:adjust', { id: m, delta: -1 })
+  assert.ok(!room.viewFor(P2).log.some(e => e.text?.includes('เสีย 1 HP')), 'HP change in fog is GM-only')
+
+  room.handle(GM, 'fog:reveal', { cells: [[5, 5]] })
+  assert.ok(room.viewFor(P2).tokens[m])
+  room.handle(GM, 'fog:hide', { cells: [[5, 5], [99, 99], 'junk'] })
+  assert.equal(room.viewFor(P2).tokens[m], undefined)
+  room.handle(GM, 'fog:reset', { revealed: true })
+  assert.ok(room.viewFor(P2).tokens[m])
+
+  room.handle(GM, 'fog:reset', {})
+  room.handle(GM, 'fog:reveal', { cells: [[3, 2]] })
+  room.handle(GM, 'map:set', { cols: 30, rows: 20 })
+  assert.equal(getCell(room.fogBits(), 30, 3, 2), 1, 'resizing keeps revealed cells')
+  assert.equal(getCell(room.fogBits(), 30, 4, 2), 0)
+  assert.throws(() => room.handle(P1, 'fog:reveal', { cells: [[0, 0]] }), /GM/)
+})
+
+test('chat cards: attacks, heals and checks carry structured card + dice data', () => {
+  const room = setup(() => 0.999)
+  const { id: cid } = room.handle(P1, 'character:save', { character: hero() })
+  const pc = room.handle(P1, 'token:spawnPc', { characterId: cid, x: 1, y: 1 })
+  const { ids: [mid] } = room.handle(GM, 'token:spawn', { name: 'ปู', rank: 1, x: 2, y: 1 })
+
+  const atk = room.handle(P1, 'attack', { attackerId: pc.id, targetId: mid })
+  assert.equal(atk.card.kind, 'attack')
+  assert.equal(atk.card.outcome, 'crit')
+  assert.equal(atk.card.roll.nat, 20)
+  assert.equal(atk.card.roll.vs, room.state.tokens[mid].ac)
+  assert.ok(atk.card.damage.total > 0)
+  assert.ok(atk.dice.some(f => f.sides === 20 && f.value === 20 && f.kept))
+  assert.ok(atk.text.includes('คริติคอล'), 'plain text is kept for older clients')
+
+  const chk = room.handle(P1, 'check', { characterId: cid, ability: 'dex' })
+  assert.equal(chk.card.kind, 'check')
+  assert.equal(chk.card.roll.total, 20 + 3)
+  assert.equal(chk.dice.length, 1)
+  const init = room.handle(P1, 'check', { characterId: cid, ability: 'init' })
+  assert.equal(init.card.title, 'Initiative')
+  assert.throws(() => room.handle(P2, 'check', { characterId: cid, ability: 'dex' }), /ของตัวเอง/)
+  assert.throws(() => room.handle(P1, 'check', { characterId: cid, ability: 'luck' }), /ไม่รู้จัก/)
+
+  const secret = room.handle(P1, 'check', { characterId: cid, ability: 'wis', secret: true })
+  assert.ok(!room.viewFor(P2).log.some(e => e.id === secret.id))
+
+  const r = room.handle(P1, 'roll', { expr: '4d6kh3' })
+  assert.equal(r.dice.length, 4)
+  assert.equal(r.dice.filter(f => f.kept).length, 3)
+})
+
+test('dynamic lighting: walls hide monsters from players, doors open them up, fog gets explored', () => {
+  const room = setup()
+  room.handle(GM, 'map:set', { cols: 12, rows: 6 })
+  const { id: cid } = room.handle(P1, 'character:save', { character: hero() })
+  const pc = room.handle(P1, 'token:spawnPc', { characterId: cid, x: 1, y: 2 })
+  const { ids: [mid] } = room.handle(GM, 'token:spawn', { name: 'โจร', rank: 1, x: 8, y: 2 })
+  // a wall at x=6 with a door in the middle (rows 2-3)
+  const { ids: [w1, door, w3] } = room.handle(GM, 'wall:add', {
+    segments: [{ x1: 6, y1: 0, x2: 6, y2: 2 }, { x1: 6, y1: 2, x2: 6, y2: 4, door: true }, { x1: 6, y1: 4, x2: 6, y2: 6 }]
+  })
+  assert.ok(w1 && w3)
+  assert.ok(room.viewFor(P1).tokens[mid], 'lighting off: walls alone do not hide')
+
+  room.handle(GM, 'lighting:set', { enabled: true })
+  assert.equal(room.viewFor(P1).tokens[mid], undefined, 'behind a closed door')
+  assert.ok(room.viewFor(GM).tokens[mid])
+  assert.ok(room.viewFor(GM).vision, 'GM gets party vision for preview')
+  assert.ok(room.viewFor(P1).vision)
+  assert.ok(room.concealed(room.state.tokens[mid]), 'logs about it stay GM-only')
+  assert.ok(room.viewFor(P1).walls.every(w => w.x1 === 6), 'only walls next to seen cells')
+
+  // walls block player movement, not the GM
+  assert.throws(() => room.handle(P1, 'token:move', { id: pc.id, x: 8, y: 2 }), /กำแพง/)
+  room.handle(P1, 'token:move', { id: pc.id, x: 5, y: 2 })
+
+  // doors: players need to stand next to it, and it must not be locked
+  room.handle(GM, 'wall:update', { id: door, patch: { locked: true } })
+  assert.throws(() => room.handle(P1, 'door:toggle', { id: door }), /ล็อก/)
+  room.handle(GM, 'wall:update', { id: door, patch: { locked: false } })
+  assert.throws(() => room.handle(P2, 'door:toggle', { id: door }), /ติดประตู/)
+  assert.throws(() => room.handle(P1, 'door:toggle', { id: w1 }), /ไม่ใช่ประตู/)
+  assert.equal(room.handle(P1, 'door:toggle', { id: door }).open, true)
+  assert.ok(room.viewFor(P1).tokens[mid], 'door open: the monster is in sight')
+  room.handle(P1, 'token:move', { id: pc.id, x: 7, y: 2 })
+
+  // darkness: nothing beyond the PC's own cell without light or darkvision
+  room.handle(GM, 'lighting:set', { ambient: 'dark' })
+  assert.equal(room.viewFor(P1).tokens[mid], undefined)
+  room.handle(GM, 'token:update', { id: mid, patch: { light: 2 } })
+  assert.ok(room.viewFor(P1).tokens[mid], 'a monster carrying a torch is visible')
+  room.handle(P1, 'token:update', { id: pc.id, patch: { darkvision: 60 } })
+  assert.equal(room.state.tokens[pc.id].darkvision, 0, 'only the GM sets vision')
+
+  // fog + lighting: what the party sees becomes explored
+  room.handle(GM, 'lighting:set', { ambient: 'light' })
+  room.handle(P1, 'door:toggle', { id: door })
+  room.handle(GM, 'fog:set', { enabled: true })
+  assert.equal(getCell(room.fogBits(), 12, 9, 2), 1)
+  assert.equal(getCell(room.fogBits(), 12, 0, 0), 0, 'cells behind the wall stay unexplored')
+
+  assert.throws(() => room.handle(P1, 'wall:add', { x1: 0, y1: 0, x2: 1, y2: 0 }), /GM/)
+  assert.throws(() => room.handle(P1, 'lighting:set', { enabled: false }), /GM/)
+
+  const copy = setup()
+  copy.importCampaign(JSON.parse(JSON.stringify(room.exportCampaign())))
+  assert.equal(copy.state.walls.length, 3)
+  assert.equal(copy.state.walls.find(w => w.id === door).door, true)
+  assert.equal(copy.state.settings.lighting.enabled, true)
+  assert.equal(Object.values(copy.state.tokens).find(t => t.name === 'โจร').light, 2)
+})
+
+test('unknown and prototype action names are rejected', () => {
+  const room = setup()
+  assert.throws(() => room.handle(GM, 'toString'), /ไม่รู้จัก/)
+  assert.throws(() => room.handle(GM, '__proto__'), /ไม่รู้จัก/)
 })

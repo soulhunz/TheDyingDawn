@@ -88,6 +88,26 @@ export function roll (expr, { rng = defaultRng, crit = false } = {}) {
   return { expr: String(expr).replace(/\s+/g, ''), total, parts, text }
 }
 
+/**
+ * Individual dice of one or more roll results, for rendering: [{ sides, value, kept }].
+ * Dropped dice (kh/kl) have kept=false. Capped so a 100d6 roll doesn't flood the screen.
+ */
+export function diceFaces (results, limit = 24) {
+  const out = []
+  for (const r of [results].flat()) {
+    for (const p of r?.parts ?? []) {
+      if (!p.sides) continue
+      const left = [...p.kept]
+      for (const value of p.rolls) {
+        const i = left.indexOf(value)
+        if (i >= 0) left.splice(i, 1)
+        out.push({ sides: p.sides, value, kept: i >= 0 })
+      }
+    }
+  }
+  return out.slice(0, limit)
+}
+
 /** Natural result of the first die of a single d20 roll (for crit/fumble checks). */
 export function naturalD20 (result) {
   const first = result.parts.find(p => p.sides === 20)

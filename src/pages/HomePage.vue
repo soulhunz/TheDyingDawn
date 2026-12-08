@@ -128,7 +128,7 @@
             >
               <template #prepend><q-icon name="lock" /></template>
             </q-input>
-            <q-toggle v-model="wantGm" label="ขอเป็น GM (ถ้าห้องยังไม่มี GM ออนไลน์)" />
+            <q-toggle v-model="wantGm" label="ขอเป็น GM (ได้เมื่อห้องยังไม่มี GM · ห้องที่มี GM แล้วต้องให้ GM มอบสิทธิ์)" />
             <q-btn
               unelevated color="secondary" icon="login" label="เข้าร่วม" class="full-width"
               :loading="busy === 'join'" @click="join(joinUrl, wantGm, 'join')"

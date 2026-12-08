@@ -31,6 +31,40 @@ export const TIER_DICE = { 1: '1d8', 2: '2d8', 3: '3d10', 4: '5d10', 5: '8d12' }
 export const STARTING_SKILLS = 3
 export const MAX_LEVEL = 20
 
+// movement in grid cells per turn (used when the GM enforces combat movement)
+export const BASE_SPEED = 6
+export const MAX_TOKEN_SIZE = 4
+export const MAX_INVENTORY = 30
+
+// limits for characters created by players (the GM can change anything afterwards)
+export const PLAYER_ABILITY_RANGE = [3, 18]
+export const PLAYER_START_ARMOR_MAX = 2
+
+// Small mechanical bonuses per race (Races sheet), derived from each race's traits/weaknesses.
+// hp/ep/ac/init are flat bonuses, speed is cells per turn, skills = extra skill slots.
+export const RACE_TRAITS = {
+  RAC01: { skills: 1, note: 'ปรับตัวไว: สกิลเพิ่ม 1 ช่อง' },
+  RAC02: { init: 2, note: 'ประสาทสัมผัสไว: Initiative +2' },
+  RAC03: { hp: 3, speed: -1, note: 'ร่างแข็งแกร่ง: HP +3 · ความเร็ว -1' },
+  RAC04: { init: 1, speed: 1, note: 'สัญชาตญาณสัตว์: Initiative +1 · ความเร็ว +1' },
+  RAC05: { speed: 2, hp: -1, note: 'บินได้: ความเร็ว +2 · กระดูกเบา HP -1' },
+  RAC06: { hp: 5, speed: -1, note: 'ร่างยักษ์: HP +5 · เคลื่อนไหวช้า ความเร็ว -1' },
+  RAC07: { ac: 1, note: 'ร่างจักรกล: AC +1' },
+  RAC08: { init: 2, note: 'แทรกตัวในเงา: Initiative +2' },
+  RAC09: { ep: 2, hp: -1, note: 'ร่างกึ่งพลังงาน: EP +2 · HP -1' },
+  RAC10: { ep: 2, note: 'พลังเวทพื้นฐานสูง: EP +2' },
+  RAC11: { ac: 2, speed: -1, note: 'เปลือกแข็ง: AC +2 · ความเร็ว -1' },
+  RAC12: { hp: 2, note: 'ไม่แก่ ไม่ป่วย: HP +2' },
+  RAC13: { ep: 1, hp: 1, note: 'พลังโกลาหล: EP +1 · HP +1' },
+  RAC14: { hp: 2, note: 'งอกอวัยวะใหม่: HP +2' },
+  RAC15: { ep: 2, note: 'สายเลือดผู้พิทักษ์: EP +2' },
+  RAC16: { hp: 2, ep: 1, note: 'ออร่าแห่งความตาย: HP +2 · EP +1' },
+  RAC17: { ep: 2, ac: 1, note: 'พลังศักดิ์สิทธิ์: EP +2 · AC +1' },
+  RAC18: { speed: 1, ep: 1, note: 'ร่างไร้ฟิสิกส์: ความเร็ว +1 · EP +1' },
+  RAC19: { ac: 1, ep: 1, note: 'เทคโนโลยีล้ำยุค: AC +1 · EP +1' },
+  RAC20: { hp: 3, ep: 2, note: 'สายเลือดมังกรแท้: HP +3 · EP +2' }
+}
+
 // XP needed to reach level index+1
 export const XP_TABLE = [0, 300, 900, 2700, 6500, 14000, 23000, 34000, 48000, 64000,
   85000, 100000, 120000, 140000, 165000, 195000, 225000, 265000, 305000, 355000]
@@ -71,7 +105,9 @@ export function clampInt (v, min, max) {
 }
 
 export function tierNumber (tier) {
-  const m = /Tier\s*(\d)/i.exec(String(tier ?? ''))
+  const s = String(tier ?? '')
+  // sheet rows say "Tier 2 — ...", stored skill snapshots keep the plain number
+  const m = /Tier\s*(\d)/i.exec(s) ?? /^\s*(\d)\s*$/.exec(s)
   return m ? clampInt(m[1], 1, 5) : 1
 }
 
@@ -134,6 +170,7 @@ export function newCharacter () {
     abilities: { str: 15, dex: 14, con: 13, int: 12, wis: 10, cha: 8 },
     armor: 0,
     skills: [],
+    inventory: [],
     hp: null,
     ep: null,
     ultimateUsed: false,
@@ -147,6 +184,7 @@ export function newCharacter () {
 export function deriveCharacter (c) {
   const level = clampInt(c.level, 1, MAX_LEVEL)
   const src = SOURCES[c.source] ?? SOURCES['SRC-AUR']
+  const race = RACE_TRAITS[c.raceId] ?? {}
   const ab = c.abilities ?? {}
   const conMod = mod(ab.con)
   const dexMod = mod(ab.dex)
@@ -154,8 +192,8 @@ export function deriveCharacter (c) {
   const primaryMod = mod(ab[src.primary])
   const prof = proficiency(level)
   const perLevel = Math.floor(src.hitDie / 2) + 1 + conMod
-  const maxHp = Math.max(1, src.hitDie + conMod + (level - 1) * Math.max(1, perLevel))
-  const maxEp = Math.max(1, 2 + level * 2 + Math.max(0, primaryMod))
+  const maxHp = Math.max(1, src.hitDie + conMod + (level - 1) * Math.max(1, perLevel) + (race.hp ?? 0))
+  const maxEp = Math.max(1, 2 + level * 2 + Math.max(0, primaryMod) + (race.ep ?? 0))
   const weaponMod = Math.max(strMod, dexMod)
   return {
     level,
@@ -164,13 +202,44 @@ export function deriveCharacter (c) {
     primaryMod,
     maxHp,
     maxEp,
-    ac: 10 + dexMod + clampInt(c.armor ?? 0, 0, 10),
-    initiative: dexMod,
+    ac: 10 + dexMod + clampInt(c.armor ?? 0, 0, 10) + (race.ac ?? 0),
+    initiative: dexMod + (race.init ?? 0),
+    speed: Math.max(1, BASE_SPEED + (race.speed ?? 0)),
     weaponAttack: prof + weaponMod,
     weaponDamage: `1d8${weaponMod ? fmtMod(weaponMod) : ''}`,
     skillAttack: prof + primaryMod,
-    maxTier: maxTierForLevel(level)
+    maxTier: maxTierForLevel(level),
+    maxSkills: STARTING_SKILLS + level - 1 + (race.skills ?? 0),
+    raceNote: race.note ?? ''
   }
+}
+
+/**
+ * Rule checks for a (sanitized) character saved by a player. Returns a Thai error message or null.
+ * Stats/armor are checked only on creation (players can't change them afterwards).
+ */
+export function playerCharacterError (c, { isNew = false, checkSkills = true } = {}) {
+  const d = deriveCharacter(c)
+  if (checkSkills) {
+    if (c.skills.length > d.maxSkills) return `เลือกสกิลได้สูงสุด ${d.maxSkills} สกิลที่เลเวล ${d.level}`
+    const locked = c.skills.find(s => s.tier > d.maxTier)
+    if (locked) return `สกิล ${locked.name} (Tier ${locked.tier}) ต้องเลเวล ${TIER_UNLOCK_LEVEL[locked.tier]} ขึ้นไป`
+  }
+  if (isNew) {
+    const [lo, hi] = PLAYER_ABILITY_RANGE
+    if (ABILITIES.some(({ key }) => c.abilities[key] < lo || c.abilities[key] > hi)) return `ค่าสถานะเริ่มต้นต้องอยู่ระหว่าง ${lo}–${hi}`
+    if (c.armor > PLAYER_START_ARMOR_MAX) return `เกราะเริ่มต้นได้ไม่เกิน +${PLAYER_START_ARMOR_MAX} (GM ปรับเพิ่มให้ได้)`
+  }
+  return null
+}
+
+export function sanitizeInventory (list) {
+  return (Array.isArray(list) ? list : []).slice(0, MAX_INVENTORY).map((it, i) => ({
+    id: /^[\w-]{1,24}$/.test(it?.id) ? it.id : `i${i}`,
+    name: String(it?.name ?? '').trim().slice(0, 60),
+    qty: clampInt(it?.qty ?? 1, 0, 9999),
+    note: String(it?.note ?? '').trim().slice(0, 200)
+  })).filter(it => it.name)
 }
 
 export function skillDamageDice (skill, primaryMod = 0) {
@@ -254,6 +323,7 @@ export function sanitizeCharacter (input) {
     abilities,
     armor: clampInt(c.armor, 0, 10),
     skills: Array.isArray(c.skills) ? c.skills.slice(0, 30).map(skillSnapshot) : [],
+    inventory: sanitizeInventory(c.inventory),
     hp: c.hp == null ? null : clampInt(c.hp, 0, 9999),
     ep: c.ep == null ? null : clampInt(c.ep, 0, 9999),
     ultimateUsed: Boolean(c.ultimateUsed),

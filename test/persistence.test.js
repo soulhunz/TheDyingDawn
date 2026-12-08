@@ -5,8 +5,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { io as connect } from 'socket.io-client'
 import { Room } from '../server/room.js'
-import { createAutosaver, readSave, archiveSave, saveSummary } from '../server/persistence.js'
+import { createAutosaver, readSave, archiveSave, saveSummary, listSlots, writeSlot, readSlot, deleteSlot, slotFileName } from '../server/persistence.js'
 import { createGameServer } from '../server/gameServer.js'
+import { migrate, SAVE_VERSION } from '../server/migrations.js'
 
 const GM = 'gm-player-0001'
 const P1 = 'player-one-0001'
@@ -144,5 +145,100 @@ test('server: every action is saved; restart resumes; resume=false starts fresh 
   assert.equal(Object.keys(s3.room.state.tokens).length, 0)
   await s3.stop()
   assert.ok((await readdir(dir)).some(f => /^autosave-.+\.json$/.test(f)), 'old game kept as backup')
+  await rm(dir, { recursive: true, force: true })
+})
+
+// a save written by the v1 app (before fog/settings/encounters existed)
+const V1_AUTOSAVE = {
+  version: 1,
+  kind: 'autosave',
+  savedAt: '2026-01-01T00:00:00.000Z',
+  state: {
+    name: 'เซฟเก่า',
+    gmId: GM,
+    players: { [GM]: { id: GM, name: 'GM' } },
+    characters: { c1: { id: 'c1', name: 'เรน', source: 'SRC-TEC', ownerId: P1 } },
+    tokens: { t1: { id: 't1', kind: 'monster', name: 'ปู', maxHp: 12, hp: 7, ac: 12, x: 3, y: 3 } },
+    map: { cols: 20, rows: 14, theme: 'city' },
+    scene: { title: 'ท่าเรือ' },
+    combat: { active: false, round: 0, turn: 0, order: [] },
+    log: []
+  }
+}
+
+test('migration: v1 saves are upgraded and load with defaults; newer versions are refused', async () => {
+  const up = migrate(V1_AUTOSAVE)
+  assert.equal(up.version, SAVE_VERSION)
+  assert.equal(V1_AUTOSAVE.version, 1, 'input not mutated')
+  assert.equal(up.state.tokens.t1.size, 1)
+  assert.deepEqual(up.state.characters.c1.inventory, [])
+
+  const dir = await tmp()
+  const file = join(dir, 'autosave.json')
+  await writeFile(file, JSON.stringify(V1_AUTOSAVE))
+  const data = await readSave(file)
+  const room = new Room()
+  room.loadSnapshot(data.state, { full: true })
+  assert.equal(room.state.tokens.t1.hp, 7)
+  assert.equal(room.state.fog.enabled, false)
+  assert.deepEqual(room.state.settings, { enforceTurnMove: false, speed: 6, lighting: { enabled: false, ambient: 'light', shared: true } })
+  assert.deepEqual(room.state.walls, [])
+  assert.deepEqual(room.state.encounters, [])
+  assert.equal(room.state.gmId, GM)
+
+  assert.throws(() => migrate({ ...V1_AUTOSAVE, version: SAVE_VERSION + 1 }), /ใหม่กว่า/)
+  assert.throws(() => migrate({ kind: 'autosave' }), /ไม่ถูกต้อง/)
+  await rm(dir, { recursive: true, force: true })
+})
+
+test('campaign v2: fog, settings, GM notes, encounters and token options survive export/import', () => {
+  const a = midCombatRoom()
+  a.handle(GM, 'fog:set', { enabled: true })
+  a.handle(GM, 'fog:reveal', { cells: [[1, 1], [2, 1]] })
+  a.handle(GM, 'settings:set', { enforceTurnMove: true, speed: 4 })
+  a.handle(GM, 'gm:notes', { text: 'บอสซ่อนใต้ท่าเรือ' })
+  a.handle(GM, 'encounter:save', { name: 'ฝูงปู' })
+  const crab = Object.values(a.state.tokens).find(t => t.kind === 'monster')
+  a.handle(GM, 'token:update', { id: crab.id, patch: { size: 2, locked: true, gmNotes: 'กลัวไฟ' } })
+
+  const file = JSON.parse(JSON.stringify(a.handle(GM, 'room:export')))
+  assert.equal(file.version, SAVE_VERSION)
+  assert.ok(!file.log.some(e => e.visibleTo), 'private log entries are left out by default')
+  const withPrivate = a.handle(GM, 'room:export', { includePrivateLog: true })
+  assert.ok(withPrivate.log.some(e => e.visibleTo))
+
+  const b = new Room()
+  b.join(GM, 'GM', { wantGm: true })
+  b.handle(GM, 'room:import', { data: file })
+  assert.deepEqual(b.state.fog, a.state.fog)
+  assert.deepEqual(b.state.settings, { enforceTurnMove: true, speed: 4, lighting: { enabled: false, ambient: 'light', shared: true } })
+  assert.equal(b.state.gmNotes, 'บอสซ่อนใต้ท่าเรือ')
+  assert.equal(b.state.encounters[0].name, 'ฝูงปู')
+  const crab2 = b.state.tokens[crab.id]
+  assert.deepEqual([crab2.size, crab2.locked, crab2.gmNotes], [2, true, 'กลัวไฟ'])
+
+  b.handle(GM, 'room:import', { data: V1_AUTOSAVE })
+  assert.equal(b.state.tokens.t1.name, 'ปู', 'an old autosave file can be imported as a campaign')
+})
+
+test('save slots: write, list, read back (migrated), delete; unsafe names are refused', async () => {
+  const dir = await tmp()
+  const room = midCombatRoom()
+  const { file } = await writeSlot(dir, 'บทที่ 1: ท่าเรือ', room.exportCampaign())
+  assert.equal(file, slotFileName('บทที่ 1: ท่าเรือ'))
+  await writeSlot(dir, 'old', { ...V1_AUTOSAVE.state, version: 1 })
+  const list = await listSlots(dir)
+  assert.deepEqual(list.map(s => s.name).sort(), ['old', 'บทที่ 1: ท่าเรือ'].sort())
+  const back = await readSlot(dir, file)
+  assert.equal(back.version, SAVE_VERSION)
+  assert.equal(Object.keys(back.tokens).length, 3)
+  const old = await readSlot(dir, slotFileName('old'))
+  assert.equal(old.version, SAVE_VERSION)
+
+  await assert.rejects(() => readSlot(dir, '../autosave.json'), /ไม่ถูกต้อง/)
+  await assert.rejects(() => deleteSlot(dir, '..\\x.json'), /ไม่ถูกต้อง/)
+  await deleteSlot(dir, file)
+  assert.equal((await listSlots(dir)).length, 1)
+  assert.deepEqual(await listSlots(join(dir, 'missing')), [])
   await rm(dir, { recursive: true, force: true })
 })

@@ -7,7 +7,7 @@ import {
 } from '#q-app/electron/main'
 import { createGameServer, localAddresses, DEFAULT_PORT } from '../server/gameServer.js'
 import { ensureCloudflared, startTunnel } from '../server/tunnel.js'
-import { saveSummary } from '../server/persistence.js'
+import { saveSummary, listSlots, writeSlot, readSlot, deleteSlot } from '../server/persistence.js'
 
 // needed in case process is undefined under Linux
 const platform = process.platform || os.platform()
@@ -62,6 +62,35 @@ async function createWindow () {
 const autosavePath = () => path.join(app.getPath('userData'), 'saves', 'autosave.json')
 
 ipcMain.handle('host:saveInfo', () => saveSummary(autosavePath()))
+
+// ---- Named save slots (campaign files kept on the host) ----
+const slotsDir = () => path.join(app.getPath('userData'), 'saves', 'slots')
+
+async function slotCall (fn) {
+  try {
+    return { ok: true, ...(await fn()) }
+  } catch (err) {
+    return { ok: false, error: String(err?.message ?? err) }
+  }
+}
+
+ipcMain.handle('slots:list', () => slotCall(async () => ({ slots: await listSlots(slotsDir()) })))
+
+ipcMain.handle('slots:save', (_e, { name } = {}) => slotCall(async () => {
+  if (!gameServer) throw new Error('ต้องเปิดห้องก่อน')
+  return writeSlot(slotsDir(), name, gameServer.exportCampaign())
+}))
+
+ipcMain.handle('slots:load', (_e, { file } = {}) => slotCall(async () => {
+  if (!gameServer) throw new Error('ต้องเปิดห้องก่อน')
+  gameServer.importCampaign(await readSlot(slotsDir(), file))
+  return {}
+}))
+
+ipcMain.handle('slots:delete', (_e, { file } = {}) => slotCall(async () => {
+  await deleteSlot(slotsDir(), file)
+  return {}
+}))
 
 ipcMain.handle('host:start', async (_e, opts = {}) => {
   if (gameServer) return { ok: true, ...hostInfo }

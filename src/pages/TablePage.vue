@@ -15,6 +15,7 @@
           {{ session.profile.name }}{{ room?.isGm ? ' (GM)' : '' }} · {{ statusLabel }}
         </q-chip>
         <q-chip dense outline color="grey-5" icon="group">{{ onlineCount }}</q-chip>
+        <q-btn flat dense icon="help_outline" @click="guideOpen = true"><q-tooltip>วิธีเล่น</q-tooltip></q-btn>
         <q-btn flat dense icon="menu_book" to="/codex"><q-tooltip>คลังข้อมูล</q-tooltip></q-btn>
         <q-btn flat dense icon="logout" @click="leave"><q-tooltip>ออกจากโต๊ะ</q-tooltip></q-btn>
         <q-btn flat dense round icon="forum" @click="rightOpen = !rightOpen" />
@@ -30,7 +31,7 @@
         </q-tabs>
         <q-scroll-area class="fit" style="height: calc(100% - 50px)">
           <div class="q-pa-sm">
-            <PartyPanel v-if="leftTab === 'party'" :room="room" :me="room.me" @edit="openEditor" @place="place" @remove="removeCharacter" />
+            <PartyPanel v-if="leftTab === 'party'" :room="room" :me="room.me" @edit="openEditor" @view="openSheet" @place="place" @remove="removeCharacter" />
             <TokenActions
               v-else-if="leftTab === 'token'"
               :token="selectedToken" :character="selectedCharacter" :tokens="session.tokensList" :target-id="targetId"
@@ -48,16 +49,22 @@
 
       <q-page-container>
         <q-page class="column no-wrap" :style-fn="pageStyle">
-          <CombatTracker :combat="room.combat" :tokens="room.tokens" :is-gm="room.isGm" :me="room.me" @act="act" @select="selectToken" />
+          <CombatTracker :combat="room.combat" :tokens="room.tokens" :settings="room.settings" :is-gm="room.isGm" :me="room.me" @act="act" @select="selectToken" />
           <q-banner v-if="room.scene.text" dense class="scene-banner">
             <div class="prewrap text-body2">{{ room.scene.text }}</div>
           </q-banner>
           <div class="col relative-position" style="min-height: 0">
             <BattleMap
               :map="room.map" :tokens="session.tokensList" :selected-id="selectedId" :target-id="targetId"
-              :current-id="room.combat.currentTokenId" :can-move="canControl"
+              :current-id="room.combat.currentTokenId" :can-move="canControl" :fog="room.fog" :is-gm="room.isGm"
+              :walls="room.walls ?? []" :vision="room.vision ?? ''" :lighting="room.settings.lighting ?? { enabled: false }"
               @select="selectToken" @target="setTarget" @move="p => act('token:move', p)" @clear="selectedId = null; targetId = null"
+              @fog="f => act(f.reveal ? 'fog:reveal' : 'fog:hide', { cells: f.cells })"
+              @wall="w => act('wall:add', w)" @wall-remove="id => act('wall:remove', { id })"
+              @door="id => act('door:toggle', { id })"
+              @door-lock="w => act('wall:update', { id: w.id, patch: { locked: !w.locked } })"
             />
+            <DiceTray :log="room.log" @roll="r => act('roll', r)" />
           </div>
         </q-page>
       </q-page-container>
@@ -67,9 +74,12 @@
       <q-page class="flex flex-center column q-gutter-md">
         <q-spinner-orbit v-if="session.status === 'connecting' || session.status === 'reconnecting'" size="48px" color="primary" />
         <div class="text-dim">{{ session.status === 'reconnecting' ? 'กำลังเชื่อมต่อใหม่...' : 'ยังไม่ได้เข้าห้อง' }}</div>
+        <q-banner v-if="session.error" dense rounded class="bg-negative text-white">{{ session.error }}</q-banner>
         <q-btn unelevated color="primary" label="กลับหน้าแรก" to="/" />
       </q-page>
     </q-page-container>
+
+    <HowToPlay v-model="guideOpen" :start-tab="guideSeen ? 'screen' : 'start'" />
   </q-layout>
 </template>
 
@@ -87,6 +97,9 @@ import GameLog from '@/components/GameLog.vue'
 import BattleMap from '@/components/BattleMap.vue'
 import CombatTracker from '@/components/CombatTracker.vue'
 import CharacterEditor from '@/components/CharacterEditor.vue'
+import CharacterSheet from '@/components/CharacterSheet.vue'
+import DiceTray from '@/components/DiceTray.vue'
+import HowToPlay from '@/components/HowToPlay.vue'
 
 const $q = useQuasar()
 const router = useRouter()
@@ -98,6 +111,15 @@ const rightOpen = ref(true)
 const leftTab = ref('party')
 const selectedId = ref(null)
 const targetId = ref(null)
+
+const GUIDE_SEEN_KEY = 'dawn.guideSeen'
+const guideSeen = ref(Boolean(localStorage.getItem(GUIDE_SEEN_KEY)))
+const guideOpen = ref(!guideSeen.value)
+watch(guideOpen, v => {
+  if (v || guideSeen.value) return
+  guideSeen.value = true
+  localStorage.setItem(GUIDE_SEEN_KEY, '1')
+})
 
 const room = computed(() => session.room)
 const island = computed(() => data.islandById[room.value?.scene?.islandId])
@@ -158,6 +180,17 @@ function openEditor (character) {
   })
 }
 
+function openSheet (character) {
+  const canEdit = room.value.isGm || character.ownerId === room.value.me
+  $q.dialog({
+    component: CharacterSheet,
+    componentProps: { characterId: character.id, canEdit, getTargetId: () => targetId.value }
+  }).onOk(() => {
+    const latest = room.value?.characters[character.id]
+    if (latest) openEditor(latest)
+  })
+}
+
 async function place (c) {
   const res = await act('token:spawnPc', { characterId: c.id, x: 1, y: Math.min(room.value.map.rows - 1, 2) })
   if (res?.id) selectToken(res.id)
@@ -168,8 +201,8 @@ function removeCharacter (c) {
     .onOk(() => act('character:delete', { id: c.id }))
 }
 
-async function exportCampaign () {
-  const data = await act('room:export')
+async function exportCampaign (opts = {}) {
+  const data = await act('room:export', { includePrivateLog: Boolean(opts.includePrivateLog) })
   if (!data) return
   const name = `dying-dawn-${(room.value.name || 'campaign').replace(/[^\p{L}\p{N}_-]+/gu, '_')}-${new Date().toISOString().slice(0, 10)}.json`
   const ok = exportFile(name, JSON.stringify(data, null, 1), { mimeType: 'application/json' })

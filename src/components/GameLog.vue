@@ -11,6 +11,9 @@
             <q-space />
             <span class="roll-total" :class="{ crit: e.nat === 20, fumble: e.nat === 1 }">{{ e.total }}</span>
           </div>
+          <div v-if="e.dice?.length" class="row q-gutter-xs q-mt-none">
+            <DieFace v-for="(f, i) in e.dice" :key="i" :sides="f.sides" :value="f.value" :kept="f.kept" :size="22" />
+          </div>
           <div class="text-caption text-dim">{{ e.expr }} → {{ e.detail }}</div>
         </template>
         <template v-else-if="e.type === 'chat'">
@@ -20,6 +23,7 @@
         <template v-else-if="e.type === 'narration'">
           <div class="prewrap narration">{{ e.text }}</div>
         </template>
+        <ChatCard v-else-if="e.type === 'action' && e.card" :card="e.card" :secret="Boolean(e.visibleTo)" />
         <template v-else-if="e.type === 'action'">
           <div>{{ e.text }}</div>
           <div v-if="e.detail" class="text-caption text-dim">{{ e.detail }}</div>
@@ -31,11 +35,13 @@
     </div>
 
     <div class="q-pa-sm" style="border-top: 1px solid var(--dawn-line)">
-      <div class="row q-gutter-xs q-mb-xs">
-        <q-btn
-          v-for="d in quickDice" :key="d" dense unelevated size="sm" color="dark" :label="d" no-caps
-          @click="send({ expr: d })"
-        />
+      <div class="row items-center q-gutter-xs q-mb-xs">
+        <button v-for="s in quickDice" :key="s" type="button" class="quick-die" @click="send({ expr: `1d${s}` })">
+          <DieFace :sides="s" :value="s" :size="28" />
+          <q-tooltip>ทอย d{{ s }}</q-tooltip>
+        </button>
+        <q-btn dense flat no-caps size="sm" color="green-4" label="ได้เปรียบ" @click="send({ expr: '2d20kh1' })" />
+        <q-btn dense flat no-caps size="sm" color="red-4" label="เสียเปรียบ" @click="send({ expr: '2d20kl1' })" />
         <q-space />
         <q-btn dense flat size="sm" :icon="secret ? 'visibility_off' : 'visibility'" :color="secret ? 'purple-4' : 'grey'" @click="secret = !secret">
           <q-tooltip>{{ secret ? 'ทอยลับ (เห็นเฉพาะคุณกับ GM)' : 'ทอยเปิดเผย' }}</q-tooltip>
@@ -53,6 +59,8 @@
 
 <script setup>
 import { ref, watch, nextTick, onMounted } from 'vue'
+import ChatCard from '@/components/ChatCard.vue'
+import DieFace from '@/components/DieFace.vue'
 
 const props = defineProps({
   log: { type: Array, required: true },
@@ -63,7 +71,7 @@ const emit = defineEmits(['chat', 'roll'])
 const scrollRef = ref(null)
 const text = ref('')
 const secret = ref(false)
-const quickDice = ['d4', 'd6', 'd8', 'd10', 'd12', 'd20', '2d20kh1', '2d20kl1']
+const quickDice = [4, 6, 8, 10, 12, 20]
 
 function scrollToEnd () {
   nextTick(() => {
@@ -90,6 +98,14 @@ function sendText () {
 
 <style scoped lang="scss">
 .log-list { font-size: 0.9rem; }
+.quick-die {
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  transition: transform 0.12s;
+  &:hover { transform: translateY(-2px) rotate(-8deg); }
+}
 .log-entry {
   padding: 4px 6px;
   margin-bottom: 4px;

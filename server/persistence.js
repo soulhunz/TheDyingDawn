@@ -5,8 +5,11 @@
 import { readFile, writeFile, rename, rm, readdir, mkdir, stat } from 'node:fs/promises'
 import { writeFileSync, renameSync, mkdirSync } from 'node:fs'
 import { dirname, basename, join } from 'node:path'
+import { migrate } from './migrations.js'
 
 const BACKUPS_TO_KEEP = 5
+const MAX_SLOTS = 50
+const SLOT_FILE_RE = /^[\p{L}\p{N}_-]{1,60}\.json$/u
 
 async function renameWithRetry (from, to) {
   // Windows can briefly lock files (antivirus/indexer): retry a few times
@@ -89,9 +92,9 @@ export async function readSave (filePath) {
     if (err.code === 'ENOENT') return null
     throw err
   }
-  const data = JSON.parse(text)
-  if (data?.version !== 1 || data.kind !== 'autosave' || typeof data.state !== 'object') throw new Error('ไฟล์เซฟอัตโนมัติไม่ถูกต้อง')
-  return data
+  const raw = JSON.parse(text)
+  if (raw?.kind !== 'autosave' || !raw.state || typeof raw.state !== 'object') throw new Error('ไฟล์เซฟอัตโนมัติไม่ถูกต้อง')
+  return migrate(raw)
 }
 
 /** Short summary for the "continue?" prompt. */
@@ -133,4 +136,74 @@ export async function archiveSave (filePath) {
     await rm(join(dir, old), { force: true })
   }
   return target
+}
+
+// ---------- named save slots (campaign exports kept by the host) ----------
+
+/** Safe file name for a slot: letters/digits (any script), "_" and "-" only. */
+export function slotFileName (name) {
+  const slug = String(name ?? '').trim().replace(/[^\p{L}\p{N}_-]+/gu, '_').replace(/^_+|_+$/g, '').slice(0, 55)
+  return `${slug || 'slot'}.json`
+}
+
+function slotPath (dir, file) {
+  if (!SLOT_FILE_RE.test(String(file))) throw new Error('ชื่อช่องเซฟไม่ถูกต้อง')
+  return join(dir, file)
+}
+
+export async function listSlots (dir) {
+  let files
+  try {
+    files = (await readdir(dir)).filter(f => SLOT_FILE_RE.test(f))
+  } catch (err) {
+    if (err.code === 'ENOENT') return []
+    throw err
+  }
+  const out = []
+  for (const file of files.slice(0, MAX_SLOTS)) {
+    try {
+      const data = JSON.parse(await readFile(join(dir, file), 'utf8'))
+      out.push({
+        file,
+        name: String(data.slotName ?? file.replace(/\.json$/, '')),
+        savedAt: data.savedAt ?? null,
+        version: data.version ?? null,
+        characters: Object.keys(data.characters ?? {}).length,
+        tokens: Object.keys(data.tokens ?? {}).length,
+        scene: data.scene?.title ?? ''
+      })
+    } catch {
+      out.push({ file, name: file.replace(/\.json$/, ''), corrupt: true })
+    }
+  }
+  return out.sort((a, b) => String(b.savedAt ?? '').localeCompare(String(a.savedAt ?? '')))
+}
+
+/** Write a campaign export into a named slot (atomic). Overwrites a slot with the same name. */
+export async function writeSlot (dir, name, campaign) {
+  const file = slotFileName(name)
+  const existing = await listSlots(dir)
+  if (existing.length >= MAX_SLOTS && !existing.some(s => s.file === file)) throw new Error(`ช่องเซฟเต็ม (สูงสุด ${MAX_SLOTS})`)
+  const target = slotPath(dir, file)
+  await mkdir(dir, { recursive: true })
+  const savedAt = new Date().toISOString()
+  await writeFile(`${target}.tmp`, JSON.stringify({ ...campaign, slotName: String(name ?? '').trim().slice(0, 60) || file, savedAt }), 'utf8')
+  await renameWithRetry(`${target}.tmp`, target)
+  return { file, savedAt }
+}
+
+/** Read and migrate a slot. Throws (Thai message) if missing or unusable. */
+export async function readSlot (dir, file) {
+  let text
+  try {
+    text = await readFile(slotPath(dir, file), 'utf8')
+  } catch (err) {
+    if (err.code === 'ENOENT') throw new Error('ไม่พบช่องเซฟนี้')
+    throw err
+  }
+  return migrate(JSON.parse(text))
+}
+
+export async function deleteSlot (dir, file) {
+  await rm(slotPath(dir, file), { force: true })
 }

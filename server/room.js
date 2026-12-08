@@ -1,21 +1,27 @@
 // Authoritative game room state + action handlers.
 // Pure logic (no networking) so it can be unit-tested and reused by any transport.
-import { roll, naturalD20, isValidDice } from '../src/game/dice.js'
+import { roll, naturalD20, isValidDice, diceFaces } from '../src/game/dice.js'
 import {
-  sanitizeCharacter, deriveCharacter, skillDamageDice, isHealingSkill,
-  MONSTER_RANKS, MAP_THEMES, TIER_COST, levelFromXp, clampInt, fmtMod
+  sanitizeCharacter, deriveCharacter, skillDamageDice, isHealingSkill, playerCharacterError,
+  MAP_THEMES, TIER_COST, MAX_TOKEN_SIZE, ABILITIES, levelFromXp, clampInt, fmtMod, mod
 } from '../src/game/rules.js'
+import { decodeFog, encodeFog, fillFog, resizeFog, isAreaRevealed } from '../src/game/fog.js'
+import { computeVision, wallsSeen, sanitizeTokenVision } from '../src/game/vision.js'
+import { GameError, fail, str, uid } from './util.js'
+import { migrate, SAVE_VERSION } from './migrations.js'
+import { tokenActions } from './actions/tokens.js'
+import { gmActions, sanitizeSettings, sanitizeEncounters } from './actions/gm.js'
+import { fogActions } from './actions/fog.js'
+import { wallActions, sanitizeWalls } from './actions/walls.js'
 
 const LOG_LIMIT = 300
 const MAX_TOKENS = 80
 const MAX_CHARACTERS = 40
 
-let seq = 0
-const uid = prefix => `${prefix}${Date.now().toString(36)}${(seq++).toString(36)}${Math.random().toString(36).slice(2, 6)}`
+// fields a player can't change on an existing character (only the GM can)
+const PLAYER_LOCKED_FIELDS = ['level', 'xp', 'hp', 'ep', 'ultimateUsed', 'abilities', 'armor', 'raceId', 'source']
 
-class GameError extends Error {}
-const fail = msg => { throw new GameError(msg) }
-const str = (v, max) => String(v ?? '').trim().slice(0, max)
+const emptyCombat = () => ({ active: false, round: 0, turn: 0, order: [], moveUsed: 0 })
 
 export function createInitialState (name = 'โต๊ะแห่งรุ่งอรุณ') {
   return {
@@ -25,17 +31,35 @@ export function createInitialState (name = 'โต๊ะแห่งรุ่ง
     characters: {},
     tokens: {},
     map: { cols: 20, rows: 14, theme: 'dungeon' },
+    fog: { enabled: false, revealed: fillFog(20, 14, false) },
+    walls: [],
+    settings: sanitizeSettings({}),
     scene: { title: 'บทนำ', text: '', islandId: null },
-    combat: { active: false, round: 0, turn: 0, order: [] },
+    combat: emptyCombat(),
     pendingXp: 0,
+    gmNotes: '',
+    encounters: [],
     log: []
   }
+}
+
+/** Token as a player sees it: no GM notes, and no attack stats/rewards for creatures they don't own. */
+function redactToken (t, pid) {
+  const { gmNotes, ...rest } = t
+  if (t.kind === 'pc' || t.ownerId === pid) return rest
+  const { atk, dmg, xp, refId, ...pub } = rest
+  return pub
 }
 
 export class Room {
   constructor ({ name, rng = Math.random, state } = {}) {
     this.rng = rng
     this.state = state ?? createInitialState(name)
+    // players kicked by the GM (until the room restarts)
+    this.kicked = new Set()
+    // bumped on every wall change; part of the vision cache key
+    this.wallsRev = 0
+    this.visionCache = new Map()
   }
 
   // ---------- helpers ----------
@@ -62,13 +86,107 @@ export class Room {
 
   roll (expr, opts) { return roll(expr, { rng: this.rng, ...opts }) }
 
+  fogBits () {
+    const { cols, rows } = this.state.map
+    return decodeFog(this.state.fog.revealed, cols, rows)
+  }
+
+  /**
+   * Hidden by the GM, an NPC/monster in unrevealed fog, or (dynamic lighting) out of the party's sight:
+   * players must not learn about it. Used for log secrecy; viewFor also checks each player's own sight.
+   */
+  concealed (token, bits, vision) {
+    if (!token) return false
+    if (token.hidden) return true
+    if (token.kind === 'pc') return false
+    const { cols } = this.state.map
+    if (this.state.fog.enabled && !isAreaRevealed(bits ?? this.fogBits(), cols, token.x, token.y, token.size)) return true
+    const v = vision === undefined ? this.visionBits() : vision
+    return Boolean(v) && !isAreaRevealed(v, cols, token.x, token.y, token.size)
+  }
+
+  wallsChanged () { this.wallsRev += 1 }
+
+  /**
+   * Cells seen with dynamic lighting on (null when off). pid=null: the whole party (every
+   * player-controlled token); otherwise that player's tokens, or the party when vision is shared.
+   */
+  visionBits (pid = null) {
+    const s = this.state
+    const L = s.settings.lighting
+    if (!L?.enabled) return null
+    const party = pid == null || L.shared
+    const viewers = Object.values(s.tokens).filter(t => (party ? t.ownerId != null || t.kind === 'pc' : t.ownerId === pid))
+    const lights = Object.values(s.tokens).filter(t => t.light > 0 && !t.hidden)
+    const pick = t => [t.x, t.y, t.size, t.sight, t.darkvision, t.light]
+    const key = JSON.stringify([s.map.cols, s.map.rows, L.ambient, this.wallsRev, viewers.map(pick), lights.map(pick)])
+    let bits = this.visionCache.get(key)
+    if (!bits) {
+      bits = computeVision({ cols: s.map.cols, rows: s.map.rows, walls: s.walls, ambient: L.ambient, viewers, lights })
+      if (this.visionCache.size >= 16) this.visionCache.delete(this.visionCache.keys().next().value)
+      this.visionCache.set(key, bits)
+    }
+    return bits
+  }
+
+  /** With lighting and fog both on, whatever the party sees becomes explored (revealed fog). */
+  exploreFog () {
+    if (!this.state.fog.enabled) return
+    const v = this.visionBits()
+    if (!v) return
+    const fog = this.fogBits()
+    let changed = false
+    for (let i = 0; i < fog.length; i++) {
+      const next = fog[i] | v[i]
+      if (next !== fog[i]) { fog[i] = next; changed = true }
+    }
+    if (changed) this.state.fog.revealed = encodeFog(fog)
+  }
+
+  /** Log options: visible only to the GM (and the given players) when any involved token is concealed. */
+  secrecy (tokens, ...alsoVisibleTo) {
+    if (!tokens.some(t => this.concealed(t))) return {}
+    return { visibleTo: [...new Set([this.state.gmId, ...alsoVisibleTo].filter(Boolean))] }
+  }
+
+  clampTokenPosition (t) {
+    const { cols, rows } = this.state.map
+    t.x = clampInt(t.x, 0, cols - t.size)
+    t.y = clampInt(t.y, 0, rows - t.size)
+  }
+
+  ensureTokenRoom (n = 1) {
+    if (Object.keys(this.state.tokens).length + n > MAX_TOKENS) fail('โทเคนบนแผนที่เต็มแล้ว')
+  }
+
+  speedOf (token) {
+    const ch = this.characterOf(token)
+    return ch ? deriveCharacter(ch).speed : this.state.settings.speed
+  }
+
+  /** When the GM enforces combat movement, players move only on their turn and within their speed. */
+  checkCombatMove (token, x, y) {
+    const c = this.state.combat
+    if (!c.active || !this.state.settings.enforceTurnMove) return
+    if (c.order[c.turn]?.tokenId !== token.id) fail('ระหว่างต่อสู้ เดินได้เฉพาะในเทิร์นของตัวเอง')
+    const dist = Math.max(Math.abs(x - token.x), Math.abs(y - token.y))
+    const speed = this.speedOf(token)
+    if (c.moveUsed + dist > speed) fail(`เดินได้อีก ${Math.max(0, speed - c.moveUsed)} ช่องในเทิร์นนี้ (ความเร็ว ${speed})`)
+    c.moveUsed += dist
+  }
+
   // ---------- membership ----------
-  join (pid, name, { wantGm = false } = {}) {
+  /**
+   * trusted = the connection comes from the host machine itself. Only then may wantGm take the GM seat
+   * while the GM is offline, so a remote player can't grab GM during the GM's reconnect.
+   */
+  join (pid, name, { wantGm = false, trusted = false } = {}) {
     if (!pid) fail('ไม่มีรหัสผู้เล่น')
+    if (this.kicked.has(pid)) fail('คุณถูก GM เชิญออกจากห้องนี้')
     const existing = this.state.players[pid]
     const playerName = str(name, 30) || existing?.name || 'นักผจญภัย'
     this.state.players[pid] = { id: pid, name: playerName, connected: true, joinedAt: existing?.joinedAt ?? Date.now() }
-    if (!this.state.gmId || (wantGm && !this.gmConnected())) {
+    if (!this.state.gmId || (wantGm && trusted && !this.gmConnected())) {
       if (this.state.gmId !== pid) {
         this.state.gmId = pid
         this.system(`👑 ${playerName} เป็นผู้ดำเนินเกม (GM)`)
@@ -89,31 +207,59 @@ export class Room {
     this.system(`${p.name} ออกจากห้อง`)
   }
 
-  /** State as seen by one player: GM sees everything, others don't see hidden tokens or private logs. */
+  /** State as seen by one player: GM sees everything; others don't see concealed tokens, GM notes or private logs. */
   viewFor (pid) {
     const s = this.state
-    const gm = this.isGm(pid)
-    const tokens = gm ? s.tokens : Object.fromEntries(Object.entries(s.tokens).filter(([, t]) => !t.hidden))
-    const log = gm ? s.log : s.log.filter(e => !e.visibleTo || e.visibleTo.includes(pid))
-    const order = gm ? s.combat.order : s.combat.order.filter(o => tokens[o.tokenId])
     const currentTokenId = s.combat.order[s.combat.turn]?.tokenId ?? null
+    if (this.isGm(pid)) {
+      // party vision lets the GM preview what players see
+      const party = this.visionBits()
+      return { ...s, combat: { ...s.combat, currentTokenId }, vision: party ? encodeFog(party) : '', me: pid, isGm: true }
+    }
+
+    const bits = s.fog.enabled ? this.fogBits() : null
+    const vision = this.visionBits(pid)
+    const { cols, rows } = s.map
+    const tokens = {}
+    for (const [id, t] of Object.entries(s.tokens)) {
+      if (t.ownerId !== pid) {
+        if (this.concealed(t, bits, null)) continue
+        // other players' PCs too: out of my sight means out of view
+        if (vision && !isAreaRevealed(vision, cols, t.x, t.y, t.size)) continue
+      }
+      tokens[id] = redactToken(t, pid)
+    }
+    // walls and doors only where the player sees (or has explored) the cells beside them
+    const known = vision && bits ? vision.map((b, i) => b | bits[i]) : (vision ?? bits)
+    const walls = known ? wallsSeen(s.walls, known, cols, rows) : s.walls
+    const characters = Object.fromEntries(Object.entries(s.characters)
+      .map(([id, c]) => [id, c.ownerId === pid ? c : { ...c, notes: '' }]))
+    const order = s.combat.order.filter(o => tokens[o.tokenId])
     return {
       ...s,
       tokens,
-      log,
+      characters,
+      log: s.log.filter(e => !e.visibleTo || e.visibleTo.includes(pid)),
+      fog: s.fog.enabled ? s.fog : { enabled: false, revealed: '' },
+      walls,
+      vision: vision ? encodeFog(vision) : '',
+      gmNotes: '',
+      encounters: [],
       combat: { ...s.combat, order, currentTokenId: tokens[currentTokenId] ? currentTokenId : null },
       me: pid,
-      isGm: gm
+      isGm: false
     }
   }
 
   // ---------- dispatcher ----------
   handle (pid, type, payload = {}) {
     if (!this.state.players[pid]) fail('ยังไม่ได้เข้าร่วมห้อง')
-    const fn = ACTIONS[type]
+    const fn = Object.hasOwn(ACTIONS, type) ? ACTIONS[type] : null
     if (!fn) fail(`ไม่รู้จักคำสั่ง ${type}`)
     if (fn.gmOnly && !this.isGm(pid)) fail('คำสั่งนี้สำหรับ GM เท่านั้น')
-    return fn.call(this, pid, payload ?? {}) ?? null
+    const result = fn.call(this, pid, payload ?? {}) ?? null
+    this.exploreFog()
+    return result
   }
 
   // ---------- combat math ----------
@@ -134,15 +280,16 @@ export class Room {
     if (token.hp === 0 && !token.down) {
       token.down = true
       if (token.kind === 'monster' && token.xp) this.state.pendingXp += token.xp
-      this.system(`💀 ${token.name} ล้มลง!`)
+      this.system(`💀 ${token.name} ล้มลง!`, this.secrecy([token]))
     } else if (token.hp > 0) {
       token.down = false
     }
   }
 
   createToken (t) {
-    if (Object.keys(this.state.tokens).length >= MAX_TOKENS) fail('โทเคนบนแผนที่เต็มแล้ว')
+    this.ensureTokenRoom()
     const { cols, rows } = this.state.map
+    const size = clampInt(t.size ?? 1, 1, MAX_TOKEN_SIZE)
     // keep the id when loading a save (combat order refers to it), otherwise generate one
     const keepId = typeof t.id === 'string' && /^[\w-]{1,40}$/.test(t.id) && !this.state.tokens[t.id]
     const token = {
@@ -161,11 +308,15 @@ export class Room {
       xp: t.xp ?? 0,
       rank: t.rank ?? null,
       hidden: Boolean(t.hidden),
+      locked: Boolean(t.locked),
+      gmNotes: str(t.gmNotes, 1000),
+      ...sanitizeTokenVision(t),
       color: t.color ?? '#888888',
       conditions: Array.isArray(t.conditions) ? t.conditions.slice(0, 8).map(c => str(c, 20)).filter(Boolean) : [],
       down: false,
-      x: clampInt(t.x ?? Math.floor(cols / 2), 0, cols - 1),
-      y: clampInt(t.y ?? Math.floor(rows / 2), 0, rows - 1)
+      size,
+      x: clampInt(t.x ?? Math.floor(cols / 2), 0, cols - size),
+      y: clampInt(t.y ?? Math.floor(rows / 2), 0, rows - size)
     }
     this.state.tokens[token.id] = token
     return token
@@ -173,12 +324,35 @@ export class Room {
 
   /** Full state for the host autosave (everything needed to resume exactly where we were). */
   snapshot () {
-    return { version: 1, kind: 'autosave', savedAt: new Date().toISOString(), state: this.state }
+    return { version: SAVE_VERSION, kind: 'autosave', savedAt: new Date().toISOString(), state: this.state }
+  }
+
+  /** Campaign file (shareable): no players; private whispers/secret rolls only when asked for. */
+  exportCampaign ({ includePrivateLog = false } = {}) {
+    const { name, characters, tokens, map, fog, walls, settings, scene, pendingXp, gmNotes, encounters, log } = this.state
+    return {
+      version: SAVE_VERSION,
+      kind: 'campaign',
+      exportedAt: new Date().toISOString(),
+      name, characters, tokens, map, fog, walls, settings, scene, pendingXp, gmNotes, encounters,
+      log: log.filter(e => includePrivateLog || !e.visibleTo).slice(-100)
+    }
+  }
+
+  /** Load a campaign export, save slot or autosave file of any supported version (players are kept). */
+  importCampaign (data) {
+    let migrated
+    try {
+      migrated = migrate(data)
+    } catch (err) {
+      fail(err.message)
+    }
+    this.loadSnapshot(migrated.kind === 'autosave' ? migrated.state : migrated)
   }
 
   /**
    * Load a campaign export (characters/map/tokens/scene) or, with full=true, an autosave
-   * (also players, GM, combat order and log). Everything is sanitized.
+   * (also players, GM, combat order and log). Expects data already migrated; everything is sanitized.
    */
   loadSnapshot (data, { full = false } = {}) {
     if (!data || typeof data !== 'object') fail('ไฟล์เซฟไม่ถูกต้อง')
@@ -190,7 +364,12 @@ export class Room {
     this.state.characters = chars
     this.state.tokens = {}
     this.state.map = { cols: 20, rows: 14, theme: 'dungeon' }
+    this.state.fog = { enabled: false, revealed: fillFog(20, 14, false) }
     ACTIONS['map:set'].call(this, null, data.map ?? {})
+    const { cols, rows } = this.state.map
+    this.state.fog = { enabled: Boolean(data.fog?.enabled), revealed: encodeFog(decodeFog(data.fog?.revealed, cols, rows)) }
+    this.state.walls = sanitizeWalls(data.walls, cols, rows)
+    this.wallsChanged()
     for (const t of Object.values(data.tokens ?? {}).slice(0, MAX_TOKENS)) {
       const maxHp = clampInt(t.maxHp, 1, 9999)
       const created = this.createToken({
@@ -206,14 +385,19 @@ export class Room {
         color: /^#[0-9a-f]{6}$/i.test(t.color) ? t.color : '#888888',
         characterId: chars[t.characterId] ? t.characterId : null,
         ownerId: t.ownerId ? str(t.ownerId, 64) : null,
+        refId: t.refId ? str(t.refId, 20) : null,
+        rank: t.rank == null ? null : clampInt(t.rank, 1, 5),
         kind: ['pc', 'npc', 'monster'].includes(t.kind) ? t.kind : 'monster'
       })
       created.down = created.hp === 0
     }
     this.state.scene = { title: str(data.scene?.title, 80), text: str(data.scene?.text, 3000), islandId: str(data.scene?.islandId, 10) || null }
+    this.state.settings = sanitizeSettings(data.settings)
+    this.state.gmNotes = str(data.gmNotes, 5000)
+    this.state.encounters = sanitizeEncounters(data.encounters)
     this.state.pendingXp = clampInt(data.pendingXp ?? 0, 0, 1_000_000)
     this.state.name = str(data.name, 60) || this.state.name
-    this.state.combat = { active: false, round: 0, turn: 0, order: [] }
+    this.state.combat = emptyCombat()
     if (!full) return
 
     const players = {}
@@ -231,7 +415,8 @@ export class Room {
         active: true,
         round: clampInt(data.combat.round, 1, 100000),
         turn: clampInt(data.combat.turn, 0, order.length - 1),
-        order
+        order,
+        moveUsed: clampInt(data.combat.moveUsed ?? 0, 0, 1000)
       }
     }
     this.state.log = (Array.isArray(data.log) ? data.log : [])
@@ -241,17 +426,21 @@ export class Room {
         ...e,
         text: str(e.text, 3000),
         detail: e.detail === undefined ? undefined : str(e.detail, 1000),
-        visibleTo: Array.isArray(e.visibleTo) ? e.visibleTo.map(String) : undefined
+        visibleTo: Array.isArray(e.visibleTo) ? e.visibleTo.map(String) : undefined,
+        card: e.card && typeof e.card === 'object' && !Array.isArray(e.card) ? e.card : undefined,
+        dice: Array.isArray(e.dice)
+          ? e.dice.slice(0, 24).map(f => ({ sides: clampInt(f?.sides, 2, 1000), value: clampInt(f?.value, 1, 1000), kept: f?.kept !== false }))
+          : undefined
       }))
   }
 
   announceTurn () {
     const c = this.state.combat
+    c.moveUsed = 0
     const entry = c.order[c.turn]
     const t = entry && this.state.tokens[entry.tokenId]
     if (!t) return
-    const opts = t.hidden ? { visibleTo: [this.state.gmId] } : {}
-    this.system(t.down ? `(${t.name} หมดสติ ข้ามตา)` : `▶️ ตาของ ${t.name}`, opts)
+    this.system(t.down ? `(${t.name} หมดสติ ข้ามตา)` : `▶️ ตาของ ${t.name}`, this.secrecy([t]))
   }
 
   pruneCombat () {
@@ -275,6 +464,7 @@ export class Room {
 }
 
 // Each action: function(pid, payload) bound to the Room. Set .gmOnly = true to restrict.
+// Token, GM-tool and fog actions live in ./actions/*.
 const ACTIONS = {
   chat (pid, { text }) {
     const t = str(text, 500)
@@ -294,29 +484,54 @@ const ACTIONS = {
     const visibleTo = secret ? [...new Set([pid, this.state.gmId])] : undefined
     return this.pushLog({
       type: 'roll', from: this.playerName(pid), fromId: pid, label: str(label, 60),
-      expr: r.expr, total: r.total, detail: r.text, nat: naturalD20(r), secret: Boolean(secret), visibleTo
+      expr: r.expr, total: r.total, detail: r.text, nat: naturalD20(r), secret: Boolean(secret), visibleTo,
+      dice: diceFaces(r)
+    })
+  },
+
+  /** Ability check from the character sheet: d20 + ability modifier, shown as a chat card. */
+  check (pid, { characterId, ability, secret }) {
+    const ch = this.state.characters[characterId] ?? fail('ไม่พบตัวละคร')
+    if (!this.isGm(pid) && ch.ownerId !== pid) fail('ทอยได้เฉพาะตัวละครของตัวเอง')
+    const isInit = ability === 'init'
+    const a = ABILITIES.find(x => x.key === ability)
+    if (!a && !isInit) fail('ไม่รู้จักค่าความสามารถนี้')
+    const bonus = isInit ? deriveCharacter(ch).initiative : mod(ch.abilities[a.key])
+    const r = this.roll(`1d20${bonus ? fmtMod(bonus) : ''}`)
+    const title = isInit ? 'Initiative' : `ทดสอบ ${a.short}`
+    const nat = naturalD20(r)
+    return this.pushLog({
+      type: 'action', from: ch.name, fromId: pid,
+      text: `🎲 ${ch.name} ${title}: ${r.total}`,
+      detail: r.text,
+      card: { kind: 'check', title, actor: ch.name, roll: { total: r.total, detail: r.text, nat } },
+      dice: diceFaces(r),
+      ...(secret ? { visibleTo: [...new Set([pid, this.state.gmId].filter(Boolean))] } : {})
     })
   },
 
   'character:save' (pid, { character }) {
+    const gm = this.isGm(pid)
     const incoming = sanitizeCharacter(character)
     const existing = incoming.id ? this.state.characters[incoming.id] : null
     if (existing) {
-      if (!this.isGm(pid) && existing.ownerId !== pid) fail('แก้ไขได้เฉพาะตัวละครของตัวเอง')
-      incoming.ownerId = this.isGm(pid) ? (incoming.ownerId ?? existing.ownerId) : existing.ownerId
-      // players can't grant themselves xp/levels; only GM changes those after creation
-      if (!this.isGm(pid)) {
-        incoming.level = existing.level
-        incoming.xp = existing.xp
-      }
+      if (!gm && existing.ownerId !== pid) fail('แก้ไขได้เฉพาะตัวละครของตัวเอง')
+      incoming.ownerId = gm ? (incoming.ownerId ?? existing.ownerId) : existing.ownerId
+      // players can't grant themselves progress, resources or better stats; only the GM changes those
+      if (!gm) for (const k of PLAYER_LOCKED_FIELDS) incoming[k] = structuredClone(existing[k])
     } else {
       if (Object.keys(this.state.characters).length >= MAX_CHARACTERS) fail('ตัวละครเต็มแล้ว')
       incoming.id = uid('c')
-      incoming.ownerId = this.isGm(pid) ? (incoming.ownerId ?? pid) : pid
-      if (!this.isGm(pid)) { incoming.level = 1; incoming.xp = 0 }
-      this.system(`✨ ${this.playerName(pid)} สร้างตัวละคร ${incoming.name}`)
+      incoming.ownerId = gm ? (incoming.ownerId ?? pid) : pid
+      if (!gm) Object.assign(incoming, { level: 1, xp: 0, hp: null, ep: null, ultimateUsed: false })
     }
     const fixed = sanitizeCharacter(incoming)
+    if (!gm) {
+      const checkSkills = !existing || JSON.stringify(fixed.skills) !== JSON.stringify(existing.skills)
+      const err = playerCharacterError(fixed, { isNew: !existing, checkSkills })
+      if (err) fail(err)
+    }
+    if (!existing) this.system(`✨ ${this.playerName(pid)} สร้างตัวละคร ${fixed.name}`)
     this.state.characters[fixed.id] = fixed
     // keep linked tokens in sync
     const d = deriveCharacter(fixed)
@@ -332,81 +547,6 @@ const ACTIONS = {
     delete this.state.characters[id]
     for (const [tid, t] of Object.entries(this.state.tokens)) if (t.characterId === id) delete this.state.tokens[tid]
     this.pruneCombat()
-  },
-
-  'token:spawnPc' (pid, { characterId, x, y }) {
-    const ch = this.state.characters[characterId] ?? fail('ไม่พบตัวละคร')
-    if (!this.isGm(pid) && ch.ownerId !== pid) fail('วางได้เฉพาะตัวละครของตัวเอง')
-    if (Object.values(this.state.tokens).some(t => t.characterId === characterId)) fail('ตัวละครนี้อยู่บนแผนที่แล้ว')
-    const d = deriveCharacter(ch)
-    return this.createToken({
-      kind: 'pc', name: ch.name, characterId, ownerId: ch.ownerId, hp: ch.hp, maxHp: d.maxHp, ac: d.ac,
-      init: d.initiative, color: ch.color, x, y
-    })
-  },
-
-  'token:spawn' (pid, p) {
-    const rank = MONSTER_RANKS[clampInt(p.rank, 1, 5)]
-    const count = clampInt(p.count ?? 1, 1, 10)
-    const ids = []
-    for (let i = 0; i < count; i++) {
-      const name = str(p.name, 40) || 'ศัตรู'
-      ids.push(this.createToken({
-        kind: p.kind === 'npc' ? 'npc' : 'monster',
-        name: count > 1 ? `${name} ${i + 1}` : name,
-        refId: str(p.refId, 20) || null,
-        maxHp: clampInt(p.hp ?? rank.hp, 1, 9999),
-        ac: clampInt(p.ac ?? rank.ac, 1, 40),
-        atk: clampInt(p.atk ?? rank.atk, -5, 30),
-        dmg: isValidDice(p.dmg) ? String(p.dmg).replace(/\s+/g, '') : rank.dmg,
-        init: clampInt(p.init ?? rank.init, -5, 20),
-        xp: p.kind === 'npc' ? 0 : clampInt(p.xp ?? rank.xp, 0, 100000),
-        rank: clampInt(p.rank, 1, 5),
-        hidden: Boolean(p.hidden),
-        color: p.kind === 'npc' ? '#3a6b7c' : '#8e2b2b',
-        x: (p.x ?? 0) + i,
-        y: p.y
-      }).id)
-    }
-    this.system(`${p.kind === 'npc' ? '🧑' : '👹'} ${str(p.name, 40)}${count > 1 ? ` ×${count}` : ''} ปรากฏตัว`, p.hidden ? { visibleTo: [this.state.gmId] } : {})
-    return { ids }
-  },
-
-  'token:move' (pid, { id, x, y }) {
-    const t = this.getToken(id)
-    if (!this.canControlToken(pid, t)) fail('ขยับได้เฉพาะโทเคนของตัวเอง')
-    t.x = clampInt(x, 0, this.state.map.cols - 1)
-    t.y = clampInt(y, 0, this.state.map.rows - 1)
-  },
-
-  'token:update' (pid, { id, patch = {} }) {
-    const t = this.getToken(id)
-    const gm = this.isGm(pid)
-    if (!this.canControlToken(pid, t)) fail('แก้ไขได้เฉพาะโทเคนของตัวเอง')
-    if (patch.conditions !== undefined) t.conditions = (Array.isArray(patch.conditions) ? patch.conditions : []).slice(0, 8).map(c => str(c, 20)).filter(Boolean)
-    if (patch.hp !== undefined) this.applyHp(t, patch.hp)
-    if (!gm) return
-    if (patch.name !== undefined) t.name = str(patch.name, 40) || t.name
-    if (patch.maxHp !== undefined) { t.maxHp = clampInt(patch.maxHp, 1, 9999); t.hp = Math.min(t.hp, t.maxHp) }
-    if (patch.ac !== undefined) t.ac = clampInt(patch.ac, 1, 40)
-    if (patch.atk !== undefined) t.atk = clampInt(patch.atk, -5, 30)
-    if (patch.dmg !== undefined && isValidDice(patch.dmg)) t.dmg = String(patch.dmg)
-    if (patch.hidden !== undefined) t.hidden = Boolean(patch.hidden)
-  },
-
-  'token:remove' (pid, { id }) {
-    const t = this.getToken(id)
-    if (!this.isGm(pid) && !(t.kind === 'pc' && t.ownerId === pid)) fail('ลบได้เฉพาะโทเคนของตัวเอง')
-    delete this.state.tokens[id]
-    this.pruneCombat()
-  },
-
-  'hp:adjust' (pid, { id, delta }) {
-    const t = this.getToken(id)
-    if (!this.canControlToken(pid, t)) fail('ปรับได้เฉพาะโทเคนของตัวเอง')
-    const d = clampInt(delta, -9999, 9999)
-    this.applyHp(t, t.hp + d)
-    this.system(`${t.name} ${d >= 0 ? 'ฟื้น' : 'เสีย'} ${Math.abs(d)} HP (${t.hp}/${t.maxHp})`)
   },
 
   /** Weapon attack or skill use. Resolves the roll on the server. */
@@ -430,10 +570,25 @@ const ACTIONS = {
         const who = target ?? attacker
         const d = deriveCharacter(ch)
         const r = this.roll(skillDamageDice(skill, d.primaryMod))
-        this.applyHp(who, who.hp + Math.max(1, r.total))
-        return this.pushLog({ type: 'action', from: attacker.name, text: `💚 ${attacker.name} ใช้ ${skill.name} รักษา ${who.name} +${Math.max(1, r.total)} HP`, detail: `${r.text} · -${cost} EP` })
+        const amount = Math.max(1, r.total)
+        this.applyHp(who, who.hp + amount)
+        return this.pushLog({
+          type: 'action', from: attacker.name, text: `💚 ${attacker.name} ใช้ ${skill.name} รักษา ${who.name} +${amount} HP`,
+          detail: `${r.text} · -${cost} EP`,
+          card: {
+            kind: 'heal', title: skill.name, actor: attacker.name, target: who.name, tier: skill.tier, cost,
+            effect: skill.effect, amount: { total: amount, detail: r.text }
+          },
+          dice: diceFaces(r),
+          ...this.secrecy([attacker, who], pid)
+        })
       }
-      return this.pushLog({ type: 'action', from: attacker.name, text: `✨ ${attacker.name} ใช้ ${skill.name}${target ? ` กับ ${target.name}` : ''}`, detail: `${skill.effect} · -${cost} EP (GM ตัดสินผล)` })
+      return this.pushLog({
+        type: 'action', from: attacker.name, text: `✨ ${attacker.name} ใช้ ${skill.name}${target ? ` กับ ${target.name}` : ''}`,
+        detail: `${skill.effect} · -${cost} EP (GM ตัดสินผล)`,
+        card: { kind: 'effect', title: skill.name, actor: attacker.name, target: target?.name ?? null, tier: skill.tier, cost, effect: skill.effect },
+        ...this.secrecy([attacker, target], pid)
+      })
     }
 
     if (!target) fail('เลือกเป้าหมายก่อน')
@@ -446,18 +601,28 @@ const ACTIONS = {
     const hit = nat !== 1 && (crit || atk.total >= target.ac)
     let dmgText = ''
     let dmg = 0
+    let dmgRoll = null
     if (hit) {
-      const r = this.roll(prof.dmg, { crit })
-      dmg = Math.max(1, r.total)
+      dmgRoll = this.roll(prof.dmg, { crit })
+      dmg = Math.max(1, dmgRoll.total)
       this.applyHp(target, target.hp - dmg)
-      dmgText = `${r.text} = ${dmg}`
+      dmgText = `${dmgRoll.text} = ${dmg}`
     }
-    const verdict = crit ? '💥 คริติคอล!' : hit ? '🎯 โดน' : nat === 1 ? '❌ พลาดอย่างแรง' : '🛡️ พลาด'
+    const outcome = crit ? 'crit' : hit ? 'hit' : nat === 1 ? 'fumble' : 'miss'
+    const verdict = { crit: '💥 คริติคอล!', hit: '🎯 โดน', fumble: '❌ พลาดอย่างแรง', miss: '🛡️ พลาด' }[outcome]
     return this.pushLog({
       type: 'action',
       from: attacker.name,
       text: `⚔️ ${attacker.name} → ${target.name} (${prof.label}) ${verdict}${hit ? ` ${dmg} ดาเมจ` : ''}`,
-      detail: `ทอย ${atk.text} = ${atk.total} vs AC ${target.ac}${dmgText ? ` · ดาเมจ ${dmgText}` : ''}${cost ? ` · -${cost} EP` : ''}`
+      detail: `ทอย ${atk.text} = ${atk.total} vs AC ${target.ac}${dmgText ? ` · ดาเมจ ${dmgText}` : ''}${cost ? ` · -${cost} EP` : ''}`,
+      card: {
+        kind: skill ? 'skill' : 'attack', title: prof.label, actor: attacker.name, target: target.name,
+        tier: skill?.tier ?? null, cost, effect: skill?.effect ?? null, outcome,
+        roll: { total: atk.total, detail: atk.text, nat, vs: target.ac },
+        damage: dmgRoll ? { total: dmg, detail: dmgRoll.text } : null
+      },
+      dice: diceFaces([atk, dmgRoll].filter(Boolean)),
+      ...this.secrecy([attacker, target], pid)
     })
   },
 
@@ -468,8 +633,8 @@ const ACTIONS = {
       const r = this.roll(`1d20${t.init ? fmtMod(t.init) : ''}`)
       return { tokenId: t.id, init: r.total, tie: this.rng() }
     }).sort((a, b) => b.init - a.init || b.tie - a.tie).map(({ tokenId, init }) => ({ tokenId, init }))
-    this.state.combat = { active: true, round: 1, turn: 0, order }
-    const visibleOrder = order.filter(o => !this.state.tokens[o.tokenId].hidden)
+    this.state.combat = { ...emptyCombat(), active: true, round: 1, order }
+    const visibleOrder = order.filter(o => !this.concealed(this.state.tokens[o.tokenId]))
     this.system(`⚔️ เริ่มการต่อสู้! ลำดับ: ${visibleOrder.map(o => `${this.state.tokens[o.tokenId].name}(${o.init})`).join(', ')}`)
     this.announceTurn()
   },
@@ -486,7 +651,7 @@ const ACTIONS = {
   },
 
   'combat:end' () {
-    this.state.combat = { active: false, round: 0, turn: 0, order: [] }
+    this.state.combat = emptyCombat()
     this.system('🏳️ จบการต่อสู้')
   },
 
@@ -503,13 +668,17 @@ const ACTIONS = {
 
   'map:set' (pid, { cols, rows, theme }) {
     const m = this.state.map
+    const before = { cols: m.cols, rows: m.rows }
     if (cols !== undefined) m.cols = clampInt(cols, 6, 60)
     if (rows !== undefined) m.rows = clampInt(rows, 6, 40)
     if (theme && MAP_THEMES[theme]) m.theme = theme
-    for (const t of Object.values(this.state.tokens)) {
-      t.x = Math.min(t.x, m.cols - 1)
-      t.y = Math.min(t.y, m.rows - 1)
+    if (m.cols !== before.cols || m.rows !== before.rows) {
+      this.state.fog.revealed = resizeFog(this.state.fog.revealed, before.cols, before.rows, m.cols, m.rows)
+      const inside = w => Math.max(w.x1, w.x2) <= m.cols && Math.max(w.y1, w.y2) <= m.rows
+      this.state.walls = (this.state.walls ?? []).filter(inside)
+      this.wallsChanged()
     }
+    for (const t of Object.values(this.state.tokens)) this.clampTokenPosition(t)
   },
 
   rest (pid, { type }) {
@@ -560,19 +729,19 @@ const ACTIONS = {
     this.state.name = str(name, 60) || this.state.name
   },
 
-  'room:export' () {
-    const { name, characters, tokens, map, scene, pendingXp, log } = this.state
-    return { version: 1, exportedAt: new Date().toISOString(), name, characters, tokens, map, scene, pendingXp, log: log.slice(-100) }
+  'room:export' (pid, { includePrivateLog } = {}) {
+    return this.exportCampaign({ includePrivateLog: Boolean(includePrivateLog) })
   },
 
   'room:import' (pid, { data }) {
-    if (!data || data.version !== 1) fail('ไฟล์เซฟไม่ถูกต้อง')
-    this.loadSnapshot(data)
+    this.importCampaign(data)
     this.system('📂 โหลดแคมเปญจากไฟล์เซฟแล้ว')
   }
 }
 
 for (const k of ['combat:start', 'combat:end', 'scene:set', 'narrate', 'map:set', 'rest', 'xp:award',
-  'gm:transfer', 'room:rename', 'room:export', 'room:import', 'token:spawn']) ACTIONS[k].gmOnly = true
+  'gm:transfer', 'room:rename', 'room:export', 'room:import']) ACTIONS[k].gmOnly = true
+
+Object.assign(ACTIONS, tokenActions, gmActions, fogActions, wallActions)
 
 export { GameError, ACTIONS }

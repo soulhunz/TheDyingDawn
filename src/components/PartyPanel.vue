@@ -16,6 +16,7 @@
               Lv{{ c.level }} · {{ raceName(c.raceId) }} · {{ sourceName(c.source) }} · {{ ownerName(c.ownerId) }}
             </div>
           </div>
+          <q-btn flat round dense icon="badge" @click="$emit('view', c)"><q-tooltip>ดูการ์ดตัวละคร</q-tooltip></q-btn>
           <q-btn v-if="canEdit(c)" flat round dense icon="more_vert">
             <q-menu auto-close>
               <q-list dense style="min-width: 160px">
@@ -57,7 +58,7 @@ const props = defineProps({
   room: { type: Object, required: true },
   me: { type: String, required: true }
 })
-defineEmits(['edit', 'place', 'remove'])
+defineEmits(['edit', 'view', 'place', 'remove'])
 
 const data = useDataStore()
 
