@@ -21,15 +21,15 @@
           <span class="prewrap q-ml-xs" :class="{ 'text-purple-3': e.visibleTo }">{{ e.text }}</span>
         </template>
         <template v-else-if="e.type === 'narration'">
-          <div class="prewrap narration">{{ e.text }}</div>
+          <div class="prewrap narration"><q-icon name="auto_stories" class="q-mr-xs" />{{ logText(e.text) }}</div>
         </template>
         <ChatCard v-else-if="e.type === 'action' && e.card" :card="e.card" :secret="Boolean(e.visibleTo)" />
         <template v-else-if="e.type === 'action'">
-          <div>{{ e.text }}</div>
+          <div><q-icon v-if="logIcon(e.text)" :name="logIcon(e.text)" class="q-mr-xs" />{{ logText(e.text) }}</div>
           <div v-if="e.detail" class="text-caption text-dim">{{ e.detail }}</div>
         </template>
         <template v-else>
-          <span class="text-dim">{{ e.text }}</span>
+          <span class="text-dim"><q-icon v-if="logIcon(e.text)" :name="logIcon(e.text)" class="q-mr-xs" />{{ logText(e.text) }}</span>
         </template>
       </div>
     </div>
@@ -61,6 +61,17 @@
 import { ref, watch, nextTick, onMounted } from 'vue'
 import ChatCard from '@/components/ChatCard.vue'
 import DieFace from '@/components/DieFace.vue'
+
+// Older campaign saves included these glyphs at the start of system messages.
+const logIcons = {
+  '👑': 'workspace_premium', '🎲': 'casino', '⚔️': 'dawn_blades', '📜': 'auto_stories',
+  '💾': 'save', '📂': 'archive', '🌫️': 'cloud', '☀️': 'wb_sunny', '💀': 'pest_control',
+  '💚': 'healing', '🏳️': 'flag', '🏕️': 'bedtime', '☕': 'coffee', '🚪': 'sensor_door',
+  '🕯️': 'flashlight_on', '🧑': 'person', '👹': 'pest_control', '👁️': 'visibility'
+}
+const logGlyph = new RegExp(`^(${Object.keys(logIcons).join('|')})\\s*`, 'u')
+const logIcon = text => logIcons[text?.match(logGlyph)?.[1]]
+const logText = text => text?.replace(logGlyph, '')
 
 const props = defineProps({
   log: { type: Array, required: true },

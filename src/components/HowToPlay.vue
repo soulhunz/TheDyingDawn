@@ -1,41 +1,39 @@
 <template>
-  <q-dialog v-model="open" :maximized="$q.screen.lt.sm">
-    <q-card class="dawn-panel guide">
-      <q-card-section class="row items-center no-wrap q-pb-none">
-        <q-icon name="help" color="primary" size="28px" />
-        <div class="font-title text-h6 dawn-title-glow q-ml-sm">วิธีเล่น The Dying Dawn</div>
+  <q-dialog v-model="open" :maximized="$q.screen.lt.sm" aria-labelledby="guide-title">
+    <q-card class="guide">
+      <q-card-section class="guide-cover row items-center no-wrap">
+        <DawnEmblem class="guide-emblem" />
+        <h2 id="guide-title" class="font-title q-ml-sm">วิธีเล่น The Dying Dawn</h2>
         <q-space />
-        <q-btn flat round dense icon="close" v-close-popup />
+        <q-btn flat round dense icon="close" aria-label="ปิดคู่มือ" v-close-popup />
       </q-card-section>
 
-      <q-tabs v-model="tab" dense no-caps align="left" active-color="primary" indicator-color="primary" class="q-mt-sm" outside-arrows mobile-arrows>
+      <q-tabs v-model="tab" dense no-caps align="left" class="guide-tabs" outside-arrows mobile-arrows>
         <q-tab v-for="t in TABS" :key="t.id" :name="t.id" :icon="t.icon" :label="t.label" />
       </q-tabs>
-      <q-separator dark />
 
       <q-tab-panels v-model="tab" class="bg-transparent guide-body">
         <q-tab-panel v-for="t in TABS" :key="t.id" :name="t.id">
-          <div class="text-dim q-mb-md">{{ t.intro }}</div>
+          <div class="guide-intro q-mb-md">{{ t.intro }}</div>
           <div v-for="(s, i) in t.steps" :key="i" class="row no-wrap q-mb-md">
             <div class="step-num">{{ i + 1 }}</div>
             <div class="col q-ml-md">
               <div class="text-subtitle2">
-                <q-icon v-if="s.icon" :name="s.icon" color="primary" class="q-mr-xs" />{{ s.title }}
+                <q-icon v-if="s.icon" :name="s.icon" class="step-icon q-mr-xs" />{{ s.title }}
               </div>
               <div class="text-body2 step-text">{{ s.text }}</div>
             </div>
           </div>
           <q-banner v-if="t.tip" dense rounded class="tip q-mt-sm">
-            <template #avatar><q-icon name="lightbulb" color="amber-5" /></template>
+            <template #avatar><q-icon name="lightbulb" class="step-icon" /></template>
             {{ t.tip }}
           </q-banner>
         </q-tab-panel>
       </q-tab-panels>
 
-      <q-separator dark />
-      <q-card-actions align="between">
+      <q-card-actions align="between" class="guide-footer">
         <q-btn flat no-caps icon="chevron_left" label="ก่อนหน้า" :disable="index === 0" @click="move(-1)" />
-        <span class="text-caption text-dim">{{ index + 1 }} / {{ TABS.length }}</span>
+        <span class="text-caption">{{ index + 1 }} / {{ TABS.length }}</span>
         <q-btn v-if="index < TABS.length - 1" unelevated no-caps color="primary" icon-right="chevron_right" label="ถัดไป" @click="move(1)" />
         <q-btn v-else unelevated no-caps color="primary" icon="check" label="เข้าใจแล้ว" v-close-popup />
       </q-card-actions>
@@ -45,6 +43,7 @@
 
 <script setup>
 import { ref, computed, watch } from 'vue'
+import DawnEmblem from '@/components/DawnEmblem.vue'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -77,10 +76,10 @@ const TABS = [
     label: 'หน้าจอโต๊ะ',
     intro: 'หน้าจอโต๊ะแบ่งเป็น 3 ส่วน: แผงซ้าย แผนที่ตรงกลาง และแชทด้านขวา',
     steps: [
-      { icon: 'menu', title: 'แผงซ้าย (ปุ่ม ☰)', text: 'มี 3 แท็บ: "ปาร์ตี้" (รายชื่อและสร้างตัวละคร) "การกระทำ" (โจมตี ใช้สกิล ปรับ HP ของโทเคนที่เลือก) และ "GM" (เห็นเฉพาะ GM)' },
+      { icon: 'menu', title: 'แผงปาร์ตี้และเครื่องมือ', text: 'มี 3 แท็บ: "ปาร์ตี้" (รายชื่อและสร้างตัวละคร) "การกระทำ" (โจมตี ใช้สกิล ปรับ HP ของโทเคนที่เลือก) และ "GM" (เห็นเฉพาะ GM)' },
       { icon: 'map', title: 'แผนที่ตรงกลาง', text: 'ลากโทเคนเพื่อเดิน คลิกโทเคนเพื่อเลือก คลิกขวาที่โทเคนเพื่อตั้งเป็นเป้าหมาย ปุ่ม − / + มุมขวาล่างใช้ซูม' },
       { icon: 'casino', title: 'แถบเต๋ามุมซ้ายล่าง', text: 'กดรูปเต๋าเพื่อทอยได้ทันที (ดูแท็บ "ทอยเต๋า")' },
-      { icon: 'forum', title: 'แชทด้านขวา (ปุ่ม 💬)', text: 'ผลการทอย ผลการโจมตี และข้อความทุกอย่างจะขึ้นที่นี่ พิมพ์คุยกับเพื่อนได้' },
+      { icon: 'forum', title: 'บันทึกการเล่นด้านขวา', text: 'ผลการทอย ผลการโจมตี และข้อความทุกอย่างจะขึ้นที่นี่ พิมพ์คุยกับเพื่อนได้' },
       { icon: 'sports_martial_arts', title: 'แถบด้านบนแผนที่', text: 'บอกว่าตอนนี้เป็นโหมดสำรวจหรือกำลังต่อสู้ และเป็นตาของใคร' }
     ]
   },
@@ -124,7 +123,7 @@ const TABS = [
   },
   {
     id: 'combat',
-    icon: 'mdi-sword-cross',
+    icon: 'dawn_blades',
     label: 'ต่อสู้',
     intro: 'เมื่อเจอศัตรู GM จะเริ่มการต่อสู้ ทุกคนผลัดกันเล่นทีละตาตามลำดับ',
     steps: [
@@ -165,17 +164,40 @@ watch(() => props.modelValue, v => { if (v) tab.value = props.startTab })
 
 <style scoped lang="scss">
 .guide {
-  width: 720px;
+  width: 760px;
   max-width: 95vw;
   max-height: 92vh;
   display: flex;
   flex-direction: column;
+  background: var(--dawn-paper);
+  color: var(--dawn-paper-ink);
+  border: 2px solid #845b39;
+  border-radius: 13px 13px 9px 9px;
+  box-shadow: 0 4px #92724e, 0 7px #3b2417, 0 18px 48px #000a;
 }
+.guide-cover, .guide-tabs, .guide-footer { flex: none; }
+.guide-cover { padding: 10px 14px; color: #ffe0aa; background: linear-gradient(110deg, #432b1c, #281911); }
+.guide-cover h2 { margin-block: 0; font-size: clamp(1rem, 3vw, 1.3rem); line-height: 1.3; }
+.guide-emblem { width: 40px; height: 40px; flex: none; }
+.guide-tabs { background: #c4a174; color: #362219; border-bottom: 1px solid #a77e51; }
+.guide-tabs :deep(.q-tab--active) { background: #f4e1b9; color: #49281a; }
 .guide-body {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  color: var(--dawn-paper-ink);
 }
+.guide-body :deep(.q-tab-panel) {
+  color: var(--dawn-paper-ink);
+  padding: 18px clamp(14px, 4vw, 32px);
+  background:
+    linear-gradient(90deg, #79533238, transparent 20px, transparent calc(100% - 16px), #7953322b),
+    repeating-linear-gradient(0deg, #6b482014 0 1px, transparent 1px 26px),
+    radial-gradient(ellipse at 48% 22%, #f9ebca, #e4c998);
+}
+.guide-intro { color: #5a3f2b; }
+.guide-footer { color: #e6ceaa; background: #322016; border-top: 1px solid #896143; }
+.step-icon { color: #744521; }
 .step-num {
   flex: none;
   width: 30px;
@@ -185,12 +207,13 @@ watch(() => props.modelValue, v => { if (v) tab.value = props.startTab })
   align-items: center;
   justify-content: center;
   font-weight: 700;
-  color: #1a1208;
-  background: #f6c46a;
+  color: #fff1d8;
+  background: #744521;
 }
-.step-text { color: rgba(255, 255, 255, 0.78); line-height: 1.6; }
+.step-text { color: #483324; line-height: 1.6; }
 .tip {
-  background: rgba(246, 196, 106, 0.1);
-  border: 1px solid rgba(246, 196, 106, 0.3);
+  color: var(--dawn-paper-ink);
+  background: #f6e4b9;
+  border: 1px solid #ab8254;
 }
 </style>

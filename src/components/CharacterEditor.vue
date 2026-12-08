@@ -129,13 +129,13 @@
               <div class="row items-center">
                 <div class="text-subtitle2">สกิล ({{ c.skills.length }}/{{ maxSkills }})</div>
                 <q-space />
-                <q-toggle v-model="showAllSources" dense label="สกิลข้ามสาย" class="text-caption" />
+                <q-toggle v-model="showAllSources" dense checked-icon="check" unchecked-icon="remove" label="สกิลข้ามสาย" class="text-caption" />
               </div>
               <div class="text-caption text-dim q-mb-xs">ปลดล็อกถึง Tier {{ derived.maxTier }} ที่เลเวล {{ derived.level }}</div>
               <q-list dense bordered separator class="rounded-borders" style="max-height: 320px; overflow: auto">
                 <q-item v-for="s in skillChoices" :key="s.id" tag="label" :disable="!isPicked(s.id) && c.skills.length >= maxSkills">
                   <q-item-section side top>
-                    <q-checkbox :model-value="isPicked(s.id)" dense @update:model-value="toggleSkill(s)" />
+                    <q-checkbox :model-value="isPicked(s.id)" checked-icon="check_token" unchecked-icon="empty_token" dense @update:model-value="toggleSkill(s)" />
                   </q-item-section>
                   <q-item-section>
                     <q-item-label>

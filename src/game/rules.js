@@ -15,7 +15,7 @@ export const STANDARD_ARRAY = [15, 14, 13, 12, 10, 8]
 // Each of the 5 power sources from the Power_System sheet acts as a "class".
 export const SOURCES = {
   'SRC-MNA': { primary: 'int', hitDie: 6, icon: 'auto_awesome', color: '#4aa3c7', role: 'จอมเวท ระยะไกล' },
-  'SRC-AUR': { primary: 'str', hitDie: 10, icon: 'sports_martial_arts', color: '#d9734f', role: 'นักสู้ประชิด' },
+  'SRC-AUR': { primary: 'str', hitDie: 10, icon: 'SRC-AUR', color: '#d9734f', role: 'นักสู้ประชิด' },
   'SRC-DIV': { primary: 'wis', hitDie: 8, icon: 'brightness_7', color: '#e0c25a', role: 'นักบวช / ผู้รักษา' },
   'SRC-VOD': { primary: 'cha', hitDie: 8, icon: 'blur_on', color: '#9b4dca', role: 'ผู้บิดมิติ / ควบคุม' },
   'SRC-TEC': { primary: 'dex', hitDie: 8, icon: 'precision_manufacturing', color: '#c8892b', role: 'นักประดิษฐ์ / มือปืน' }

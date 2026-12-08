@@ -1,12 +1,15 @@
 // Multiplayer session: connection to a room server (hosted in-app or elsewhere).
 import { defineStore, acceptHMRUpdate } from 'pinia'
-import { LocalStorage } from 'quasar'
+import { LocalStorage, SessionStorage } from 'quasar'
 import { io } from 'socket.io-client'
 import { normalizeRoomAddress } from '@/game/net.js'
 
 export { normalizeRoomAddress }
 
 const PROFILE_KEY = 'dawn.profile.v1'
+const TEST_PROFILE_KEY = 'dawn.playtest.v1'
+const launchParams = new URLSearchParams(window.location.search)
+const playerTest = launchParams.get('playtest') === 'player'
 
 function newPlayerId () {
   const bytes = crypto.getRandomValues(new Uint8Array(12))
@@ -14,9 +17,14 @@ function newPlayerId () {
 }
 
 function loadProfile () {
-  const p = LocalStorage.getItem(PROFILE_KEY) ?? {}
+  const p = playerTest ? SessionStorage.getItem(TEST_PROFILE_KEY) ?? {} : LocalStorage.getItem(PROFILE_KEY) ?? {}
   if (!p.playerId) p.playerId = newPlayerId()
-  return { playerId: p.playerId, name: p.name ?? '', lastUrl: p.lastUrl ?? 'http://localhost:3999', port: p.port ?? 3999 }
+  return {
+    playerId: p.playerId,
+    name: p.name ?? (playerTest ? 'ผู้เล่นทดสอบ' : ''),
+    lastUrl: p.lastUrl ?? (playerTest ? launchParams.get('room') : null) ?? 'http://localhost:3999',
+    port: p.port ?? 3999
+  }
 }
 
 let socket = null
@@ -25,6 +33,7 @@ let tunnelUnsub = null
 export const useSessionStore = defineStore('session', {
   state: () => ({
     profile: loadProfile(),
+    playerTest,
     status: 'idle', // idle | connecting | connected | reconnecting | error
     error: null,
     url: null,
@@ -46,7 +55,8 @@ export const useSessionStore = defineStore('session', {
 
   actions: {
     saveProfile () {
-      LocalStorage.set(PROFILE_KEY, this.profile)
+      if (this.playerTest) SessionStorage.set(TEST_PROFILE_KEY, this.profile)
+      else LocalStorage.set(PROFILE_KEY, this.profile)
     },
 
     /** Connect and join a room (IP:port, URL or online room code). Resolves once joined. */
@@ -63,7 +73,8 @@ export const useSessionStore = defineStore('session', {
       const join = () => socket.timeout(6000).emitWithAck('join', {
         playerId: this.profile.playerId,
         name: this.profile.name,
-        wantGm,
+        wantGm: !this.playerTest && wantGm,
+        playerTest: this.playerTest,
         password
       })
 
@@ -91,6 +102,7 @@ export const useSessionStore = defineStore('session', {
           try {
             const res = await join()
             if (!res.ok) throw new Error(res.error)
+            if (this.playerTest && res.state.isGm) throw new Error('ให้ GM เปิดโต๊ะก่อน แล้วลองเข้าร่วมอีกครั้ง')
             this.room = res.state
             this.status = 'connected'
             if (first) { first = false; resolve() }

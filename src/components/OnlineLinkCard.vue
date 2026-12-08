@@ -1,41 +1,44 @@
 <template>
-  <div v-if="session.canHost && session.hosting" class="online-box q-pa-sm">
-    <div class="row items-center q-mb-xs">
-      <q-icon name="public" color="info" size="20px" class="q-mr-xs" />
-      <div class="text-subtitle2">เล่นผ่านอินเทอร์เน็ต (ไม่ต้องลง VPN)</div>
+  <template v-if="session.canHost && session.hosting">
+    <slot name="room-actions" :open-link="start" :link-active="t.status === 'on'" :link-starting="t.status === 'starting'" />
+    <div class="online-box q-pa-sm">
+      <div class="row items-center q-mb-xs">
+        <q-icon name="public" color="info" size="20px" class="q-mr-xs" />
+        <div class="text-subtitle2">เล่นผ่านอินเทอร์เน็ต (ไม่ต้องลง VPN)</div>
+      </div>
+
+      <template v-if="t.status === 'on'">
+        <div class="text-caption text-dim">ส่งรหัสห้องนี้ให้เพื่อน แล้วให้เพื่อนวางในช่อง "ที่อยู่ห้อง"</div>
+        <div class="code-box q-my-xs cursor-pointer" @click="copy(t.code, 'รหัสห้อง')">
+          <span class="text-weight-bold">{{ t.code }}</span>
+          <q-icon name="content_copy" class="q-ml-sm" size="16px" />
+          <q-tooltip>คัดลอกรหัสห้อง</q-tooltip>
+        </div>
+        <div class="row q-gutter-xs">
+          <q-btn dense flat no-caps size="sm" icon="link" label="คัดลอกลิงก์เต็ม" @click="copy(t.url, 'ลิงก์')" />
+          <q-space />
+          <q-btn dense flat no-caps size="sm" color="negative" icon="link_off" label="ปิดลิงก์" @click="session.stopTunnel()" />
+        </div>
+        <div v-if="!session.hostLocked" class="text-caption text-warning q-mt-xs">
+          <q-icon name="warning" /> ห้องนี้ไม่มีรหัสผ่าน ใครได้รหัสห้องก็เข้าได้ — ตั้งรหัสผ่านตอนเปิดห้องเพื่อความปลอดภัย
+        </div>
+      </template>
+
+      <template v-else-if="t.status === 'starting'">
+        <div class="text-caption q-mb-xs">{{ stageLabel }}</div>
+        <q-linear-progress :value="t.stage === 'download' ? t.percent / 100 : undefined" :indeterminate="t.stage !== 'download'" color="info" rounded />
+      </template>
+
+      <template v-else>
+        <div class="text-caption text-dim q-mb-xs">
+          สร้างลิงก์สาธารณะชั่วคราวผ่าน Cloudflare ให้เพื่อนเข้าได้จากทุกที่ ไม่ต้องตั้งค่าเราเตอร์
+          (ครั้งแรกจะดาวน์โหลดตัวเชื่อมต่อ ~55 MB)
+        </div>
+        <q-banner v-if="t.error" dense rounded class="bg-negative text-white q-mb-xs">{{ t.error }}</q-banner>
+        <q-btn v-if="!$slots['room-actions']" unelevated color="info" icon="wifi_tethering" label="เปิดลิงก์ออนไลน์" no-caps class="full-width" @click="start" />
+      </template>
     </div>
-
-    <template v-if="t.status === 'on'">
-      <div class="text-caption text-dim">ส่งรหัสห้องนี้ให้เพื่อน แล้วให้เพื่อนวางในช่อง "ที่อยู่ห้อง"</div>
-      <div class="code-box q-my-xs cursor-pointer" @click="copy(t.code, 'รหัสห้อง')">
-        <span class="text-weight-bold">{{ t.code }}</span>
-        <q-icon name="content_copy" class="q-ml-sm" size="16px" />
-        <q-tooltip>คัดลอกรหัสห้อง</q-tooltip>
-      </div>
-      <div class="row q-gutter-xs">
-        <q-btn dense flat no-caps size="sm" icon="link" label="คัดลอกลิงก์เต็ม" @click="copy(t.url, 'ลิงก์')" />
-        <q-space />
-        <q-btn dense flat no-caps size="sm" color="negative" icon="link_off" label="ปิดลิงก์" @click="session.stopTunnel()" />
-      </div>
-      <div v-if="!session.hostLocked" class="text-caption text-warning q-mt-xs">
-        <q-icon name="warning" /> ห้องนี้ไม่มีรหัสผ่าน ใครได้รหัสห้องก็เข้าได้ — ตั้งรหัสผ่านตอนเปิดห้องเพื่อความปลอดภัย
-      </div>
-    </template>
-
-    <template v-else-if="t.status === 'starting'">
-      <div class="text-caption q-mb-xs">{{ stageLabel }}</div>
-      <q-linear-progress :value="t.stage === 'download' ? t.percent / 100 : undefined" :indeterminate="t.stage !== 'download'" color="info" rounded />
-    </template>
-
-    <template v-else>
-      <div class="text-caption text-dim q-mb-xs">
-        สร้างลิงก์สาธารณะชั่วคราวผ่าน Cloudflare ให้เพื่อนเข้าได้จากทุกที่ ไม่ต้องตั้งค่าเราเตอร์
-        (ครั้งแรกจะดาวน์โหลดตัวเชื่อมต่อ ~55 MB)
-      </div>
-      <q-banner v-if="t.error" dense rounded class="bg-negative text-white q-mb-xs">{{ t.error }}</q-banner>
-      <q-btn unelevated color="info" icon="wifi_tethering" label="เปิดลิงก์ออนไลน์" no-caps class="full-width" @click="start" />
-    </template>
-  </div>
+  </template>
 </template>
 
 <script setup>

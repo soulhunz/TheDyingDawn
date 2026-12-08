@@ -145,7 +145,7 @@ watch(() => [props.token?.id, props.token?.gmNotes], () => { gmNotes.value = pro
 const derived = computed(() => (props.character ? deriveCharacter(props.character) : null))
 const targetOptions = computed(() => props.tokens
   .filter(t => t.id !== props.token?.id)
-  .map(t => ({ label: `${t.name} (HP ${t.hp}/${t.maxHp})${t.down ? ' 💀' : ''}`, value: t.id })))
+  .map(t => ({ label: `${t.name} (HP ${t.hp}/${t.maxHp})${t.down ? ' · หมดสติ' : ''}`, value: t.id })))
 
 function usable (s) {
   if (s.kind === 'passive') return false

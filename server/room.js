@@ -5,7 +5,8 @@ import {
   sanitizeCharacter, deriveCharacter, skillDamageDice, isHealingSkill, playerCharacterError,
   MAP_THEMES, TIER_COST, MAX_TOKEN_SIZE, ABILITIES, levelFromXp, clampInt, fmtMod, mod
 } from '../src/game/rules.js'
-import { decodeFog, encodeFog, fillFog, resizeFog, isAreaRevealed } from '../src/game/fog.js'
+import { decodeFog, encodeFog, fillFog, getCell, resizeFog, isAreaRevealed } from '../src/game/fog.js'
+import { ARTWORK_SIZE, MAP_LIMITS, TERRAIN, TERRAIN_PRESETS, WORLD_REGIONS, terrainArtwork, terrainPreset, terrainWithin } from '../src/game/terrain.js'
 import { computeVision, wallsSeen, sanitizeTokenVision } from '../src/game/vision.js'
 import { GameError, fail, str, uid } from './util.js'
 import { migrate, SAVE_VERSION } from './migrations.js'
@@ -30,7 +31,7 @@ export function createInitialState (name = 'โต๊ะแห่งรุ่ง
     players: {},
     characters: {},
     tokens: {},
-    map: { cols: 20, rows: 14, theme: 'dungeon' },
+    map: { cols: 20, rows: 14, theme: 'dungeon', terrain: {}, artwork: null },
     fog: { enabled: false, revealed: fillFog(20, 14, false) },
     walls: [],
     settings: sanitizeSettings({}),
@@ -52,7 +53,7 @@ function redactToken (t, pid) {
 }
 
 export class Room {
-  constructor ({ name, rng = Math.random, state } = {}) {
+  constructor ({ name, rng = Math.random, state, mapPreset } = {}) {
     this.rng = rng
     this.state = state ?? createInitialState(name)
     // players kicked by the GM (until the room restarts)
@@ -60,6 +61,7 @@ export class Room {
     // bumped on every wall change; part of the vision cache key
     this.wallsRev = 0
     this.visionCache = new Map()
+    if (!state && mapPreset) ACTIONS['terrain:preset'].call(this, null, { preset: mapPreset })
   }
 
   // ---------- helpers ----------
@@ -237,6 +239,7 @@ export class Room {
     const order = s.combat.order.filter(o => tokens[o.tokenId])
     return {
       ...s,
+      map: known ? { ...s.map, terrain: terrainWithin(s.map.terrain, cols, rows, (x, y) => getCell(known, cols, x, y)) } : s.map,
       tokens,
       characters,
       log: s.log.filter(e => !e.visibleTo || e.visibleTo.includes(pid)),
@@ -363,10 +366,19 @@ export class Room {
     }
     this.state.characters = chars
     this.state.tokens = {}
-    this.state.map = { cols: 20, rows: 14, theme: 'dungeon' }
+    this.state.map = { cols: 20, rows: 14, theme: 'dungeon', terrain: {}, artwork: null }
     this.state.fog = { enabled: false, revealed: fillFog(20, 14, false) }
     ACTIONS['map:set'].call(this, null, data.map ?? {})
     const { cols, rows } = this.state.map
+    this.state.map.terrain = terrainWithin(data.map?.terrain, cols, rows)
+    this.state.map.artwork = terrainArtwork(data.map?.artwork)
+    if (this.state.map.artwork) {
+      if (data.map.areaLocked === true) this.state.map.areaLocked = true
+      ACTIONS['map:set'].call(this, null, { cols: data.map.cols, rows: data.map.rows, originX: data.map.originX, originY: data.map.originY })
+    }
+    if (this.state.map.artwork === 'worldAtlas' && typeof data.map.region === 'string' && Object.hasOwn(WORLD_REGIONS, data.map.region)) {
+      this.state.map.region = data.map.region
+    }
     this.state.fog = { enabled: Boolean(data.fog?.enabled), revealed: encodeFog(decodeFog(data.fog?.revealed, cols, rows)) }
     this.state.walls = sanitizeWalls(data.walls, cols, rows)
     this.wallsChanged()
@@ -666,19 +678,72 @@ const ACTIONS = {
     if (t) this.pushLog({ type: 'narration', from: 'GM', text: t })
   },
 
-  'map:set' (pid, { cols, rows, theme }) {
+  'map:set' (pid, { cols, rows, theme, originX, originY }) {
     const m = this.state.map
     const before = { cols: m.cols, rows: m.rows }
-    if (cols !== undefined) m.cols = clampInt(cols, 6, 60)
-    if (rows !== undefined) m.rows = clampInt(rows, 6, 40)
+    const artwork = ARTWORK_SIZE[m.artwork]
+    const limits = m.areaLocked ? artwork : MAP_LIMITS
+    if (cols !== undefined) m.cols = clampInt(cols, 6, Math.min(MAP_LIMITS.cols, limits?.cols ?? MAP_LIMITS.cols))
+    if (rows !== undefined) m.rows = clampInt(rows, 6, Math.min(MAP_LIMITS.rows, limits?.rows ?? MAP_LIMITS.rows))
     if (theme && MAP_THEMES[theme]) m.theme = theme
+    if (artwork) {
+      m.originX = clampInt(originX ?? m.originX ?? 0, 0, Math.max(0, artwork.cols - m.cols))
+      m.originY = clampInt(originY ?? m.originY ?? 0, 0, Math.max(0, artwork.rows - m.rows))
+    }
     if (m.cols !== before.cols || m.rows !== before.rows) {
+      m.terrain = terrainWithin(m.terrain, m.cols, m.rows)
       this.state.fog.revealed = resizeFog(this.state.fog.revealed, before.cols, before.rows, m.cols, m.rows)
       const inside = w => Math.max(w.x1, w.x2) <= m.cols && Math.max(w.y1, w.y2) <= m.rows
       this.state.walls = (this.state.walls ?? []).filter(inside)
       this.wallsChanged()
     }
     for (const t of Object.values(this.state.tokens)) this.clampTokenPosition(t)
+  },
+
+  'terrain:preset' (pid, { preset }) {
+    if (typeof preset !== 'string' || !Object.hasOwn(TERRAIN_PRESETS, preset)) fail('ไม่พบแผนที่สำเร็จรูป')
+    const map = this.state.map
+    map.artwork = terrainArtwork(preset)
+    delete map.region
+    delete map.originX
+    delete map.originY
+    delete map.areaLocked
+    if (map.artwork) {
+      const size = ARTWORK_SIZE[map.artwork]
+      ACTIONS['map:set'].call(this, pid, {
+        cols: Math.max(map.cols, size.cols),
+        rows: Math.max(map.rows, size.rows)
+      })
+    }
+    map.terrain = map.artwork ? {} : terrainPreset(preset, map.cols, map.rows)
+  },
+
+  'map:play-area' (pid, { cols, rows, originX, originY }) {
+    const map = this.state.map
+    if (!map.artwork) fail('เลือกภาพแผนที่ก่อนกำหนดเขตเล่น')
+    if (![cols, rows, originX, originY].every(Number.isInteger)) fail('กรอบพื้นที่เล่นไม่ถูกต้อง')
+    map.areaLocked = true
+    ACTIONS['map:set'].call(this, pid, { cols, rows, originX, originY })
+  },
+
+  'map:region' (pid, { region }) {
+    if (this.state.map.artwork !== 'worldAtlas') fail('เลือกแผนที่โลกก่อนกำหนดพื้นที่เล่น')
+    if (typeof region !== 'string' || !Object.hasOwn(WORLD_REGIONS, region)) fail('ไม่พบพื้นที่นี้บนแผนที่')
+    this.state.map.region = region
+  },
+
+  'terrain:paint' (pid, { kind, cells }) {
+    if (kind !== null && (typeof kind !== 'string' || !Object.hasOwn(TERRAIN, kind))) fail('ไม่พบภูมิประเทศชนิดนี้')
+    if (!Array.isArray(cells) || !cells.length) fail('ยังไม่ได้เลือกช่อง')
+    const { cols, rows, terrain } = this.state.map
+    for (const cell of cells.slice(0, cols * rows)) {
+      if (!Array.isArray(cell)) continue
+      const [x, y] = cell
+      if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= cols || y >= rows) continue
+      const key = `${x},${y}`
+      if (kind === null) delete terrain[key]
+      else terrain[key] = kind
+    }
   },
 
   rest (pid, { type }) {
@@ -740,7 +805,7 @@ const ACTIONS = {
 }
 
 for (const k of ['combat:start', 'combat:end', 'scene:set', 'narrate', 'map:set', 'rest', 'xp:award',
-  'gm:transfer', 'room:rename', 'room:export', 'room:import']) ACTIONS[k].gmOnly = true
+  'gm:transfer', 'room:rename', 'room:export', 'room:import', 'terrain:preset', 'terrain:paint', 'map:region', 'map:play-area']) ACTIONS[k].gmOnly = true
 
 Object.assign(ACTIONS, tokenActions, gmActions, fogActions, wallActions)
 

@@ -24,7 +24,7 @@
         <div class="row q-col-gutter-xs items-center">
           <q-input v-model.number="count" class="col-3" dense outlined dark type="number" min="1" max="10" label="จำนวน" />
           <q-select v-model="size" class="col-4" dense outlined dark emit-value map-options :options="sizeOptions" label="ขนาด" />
-          <q-toggle v-model="hidden" class="col" dense label="ซ่อน" />
+          <q-toggle v-model="hidden" class="col" dense checked-icon="visibility_off" unchecked-icon="visibility" label="ซ่อน" />
         </div>
         <q-btn unelevated color="deep-orange-9" icon="add_location" label="วางบนแผนที่" no-caps class="full-width" :disable="!preview" @click="spawn" />
       </div>
@@ -87,14 +87,35 @@
     <q-expansion-item dense icon="grid_on" label="แผนที่" header-class="text-primary" class="dawn-panel">
       <div class="q-pa-sm q-gutter-y-sm">
         <q-select v-model="mapTheme" :options="themeOptions" dense outlined dark emit-value map-options label="ธีม" @update:model-value="$emit('act', 'map:set', { theme: $event })" />
+        <div class="text-subtitle2">เขตเล่น</div>
         <div class="row q-col-gutter-xs">
-          <q-input v-model.number="mapSize.cols" class="col" dense outlined dark type="number" label="กว้าง (ช่อง)" />
-          <q-input v-model.number="mapSize.rows" class="col" dense outlined dark type="number" label="สูง (ช่อง)" />
-          <div class="col-auto"><q-btn dense unelevated color="primary" icon="check" @click="$emit('act', 'map:set', mapSize)" /></div>
+          <q-input v-model.number="mapSize.cols" class="col" dense outlined dark type="number" min="6" :max="MAP_LIMITS.cols" label="กว้าง (ช่อง)" />
+          <q-input v-model.number="mapSize.rows" class="col" dense outlined dark type="number" min="6" :max="MAP_LIMITS.rows" label="สูง (ช่อง)" />
         </div>
+        <q-btn v-if="room.map.artwork" flat dense no-caps color="primary" icon="my_location" label="ลากกรอบบนแผนที่"
+          :disable="!validMapSize" @click="emit('choose-play-area', { ...mapSize })"
+        />
+        <q-btn v-else flat dense no-caps color="primary" icon="check" label="ใช้ขนาดนี้" :disable="!validMapSize" @click="applyMapSize" />
+        <div class="text-caption text-dim">สูงสุด {{ MAP_LIMITS.cols }} × {{ MAP_LIMITS.rows }} ช่อง</div>
+        <q-select v-model="preset" :options="presetOptions" dense outlined dark emit-value map-options label="แผนที่สำเร็จรูป" />
+        <div v-if="artworkSize" class="text-caption text-dim">
+          พื้นที่ภาพ {{ artworkSize.cols }} × {{ artworkSize.rows }} ช่อง
+          <span v-if="preset === 'northernVillage'">· ขนาดนี้พื้นสะพานกว้างประมาณ 2 ช่อง</span>
+        </div>
+        <q-btn flat no-caps color="primary" icon="map" label="ใช้แผนที่สำเร็จรูป" :disable="!preset" @click="applyPreset(preset)" />
+        <template v-if="room.map.artwork === 'worldAtlas'">
+          <q-select
+            :model-value="room.map.region ?? null" :options="regionOptions" dense outlined dark emit-value map-options
+            label="เลือกพื้นที่เล่นบนแผนที่โลก" @update:model-value="emit('act', 'map:region', { region: $event })"
+          />
+          <template v-if="activeRegion">
+            <div class="text-caption text-dim">{{ activeRegion.obstacles }}</div>
+            <q-btn flat no-caps color="primary" icon="map" label="เปิดแผนที่ละเอียดของพื้นที่" @click="applyPreset(activeRegion.artwork)" />
+          </template>
+        </template>
 
         <div class="dawn-divider" />
-        <q-toggle :model-value="room.fog?.enabled ?? false" dense label="หมอกบังทัศนวิสัย (Fog of War)" @update:model-value="$emit('act', 'fog:set', { enabled: $event })" />
+        <q-toggle :model-value="room.fog?.enabled ?? false" dense checked-icon="cloud" unchecked-icon="cloud_off" label="หมอกบังทัศนวิสัย (Fog of War)" @update:model-value="$emit('act', 'fog:set', { enabled: $event })" />
         <template v-if="room.fog?.enabled">
           <div class="text-caption text-dim">ใช้แปรงที่มุมขวาล่างของแผนที่เพื่อเปิด/ปิดหมอก · ศัตรูในหมอกผู้เล่นจะมองไม่เห็น</div>
           <div class="row q-col-gutter-xs">
@@ -104,7 +125,7 @@
         </template>
 
         <div class="dawn-divider" />
-        <q-toggle :model-value="lighting.enabled" dense label="ระบบแสงและการมองเห็น (Dynamic lighting)" @update:model-value="$emit('act', 'lighting:set', { enabled: $event })" />
+        <q-toggle :model-value="lighting.enabled" dense checked-icon="flashlight_on" unchecked-icon="bedtime" label="ระบบแสงและการมองเห็น (Dynamic lighting)" @update:model-value="$emit('act', 'lighting:set', { enabled: $event })" />
         <div class="text-caption text-dim">
           วาดกำแพง/ประตูด้วยปุ่มมุมขวาล่างของแผนที่ · ผู้เล่นเห็นเฉพาะสิ่งที่โทเคนของปาร์ตี้มองเห็น · กำแพงกันผู้เล่นเดินทะลุเสมอ
           <span v-if="room.walls?.length">({{ room.walls.length }} เส้น)</span>
@@ -112,10 +133,10 @@
         <template v-if="lighting.enabled">
           <q-btn-toggle
             :model-value="lighting.ambient" spread dense no-caps unelevated toggle-color="primary" color="dark"
-            :options="[{ label: '☀️ สว่าง', value: 'light' }, { label: '🌑 มืด (ต้องมีแสง)', value: 'dark' }]"
+            :options="[{ label: 'สว่าง', icon: 'wb_sunny', value: 'light' }, { label: 'มืด (ต้องมีแสง)', icon: 'bedtime', value: 'dark' }]"
             @update:model-value="$emit('act', 'lighting:set', { ambient: $event })"
           />
-          <q-toggle :model-value="lighting.shared" dense label="ปาร์ตี้แชร์การมองเห็นกัน" @update:model-value="$emit('act', 'lighting:set', { shared: $event })" />
+          <q-toggle :model-value="lighting.shared" dense checked-icon="groups" unchecked-icon="person" label="ปาร์ตี้แชร์การมองเห็นกัน" @update:model-value="$emit('act', 'lighting:set', { shared: $event })" />
           <div v-if="lighting.ambient === 'dark'" class="text-caption text-dim">ในความมืด ตั้งแสง/การมองเห็นในที่มืดให้โทเคนที่แท็บ "การกระทำ" → ตั้งค่าโทเคน (GM)</div>
         </template>
         <q-btn
@@ -126,6 +147,7 @@
         <div class="dawn-divider" />
         <q-toggle
           :model-value="room.settings?.enforceTurnMove ?? false" dense label="ระหว่างต่อสู้ ผู้เล่นเดินได้เฉพาะเทิร์นตัวเองและไม่เกินความเร็ว"
+          checked-icon="lock" unchecked-icon="lock_open"
           @update:model-value="$emit('act', 'settings:set', { enforceTurnMove: $event })"
         />
         <q-input
@@ -157,7 +179,7 @@
           <div class="col"><q-btn outline dense color="primary" icon="download" label="เซฟลงไฟล์" no-caps class="full-width" @click="$emit('export', { includePrivateLog })" /></div>
           <div class="col"><q-btn outline dense color="primary" icon="upload" label="โหลดไฟล์" no-caps class="full-width" @click="fileRef.click()" /></div>
         </div>
-        <q-checkbox v-model="includePrivateLog" dense label="รวมแชทกระซิบ/ทอยลับในไฟล์" class="text-caption" />
+        <q-checkbox v-model="includePrivateLog" dense checked-icon="check_token" unchecked-icon="empty_token" label="รวมแชทกระซิบ/ทอยลับในไฟล์" class="text-caption" />
         <input ref="fileRef" type="file" accept=".json,application/json" hidden @change="onFile">
 
         <template v-if="session.hosting">
@@ -208,6 +230,7 @@
 <script setup>
 import { ref, reactive, computed, watch, onMounted } from 'vue'
 import { useQuasar } from 'quasar'
+import { ARTWORK_SIZE, MAP_LIMITS, TERRAIN_PRESETS, WORLD_REGIONS } from '@/game/terrain.js'
 import { useDataStore } from '@/stores/data.js'
 import { useSessionStore } from '@/stores/session.js'
 import { splitName } from '@/game/sheet.js'
@@ -216,7 +239,7 @@ import { isValidDice } from '@/game/dice.js'
 import OnlineLinkCard from '@/components/OnlineLinkCard.vue'
 
 const props = defineProps({ room: { type: Object, required: true } })
-const emit = defineEmits(['act', 'export', 'import'])
+const emit = defineEmits(['act', 'choose-play-area', 'export', 'import'])
 const $q = useQuasar()
 const data = useDataStore()
 const session = useSessionStore()
@@ -255,7 +278,32 @@ const fileRef = ref(null)
 const scene = reactive({ title: props.room.scene.title, text: props.room.scene.text, islandId: props.room.scene.islandId })
 const mapTheme = ref(props.room.map.theme)
 const mapSize = reactive({ cols: props.room.map.cols, rows: props.room.map.rows })
-watch(() => props.room.map, m => { mapTheme.value = m.theme; mapSize.cols = m.cols; mapSize.rows = m.rows }, { deep: true })
+const validMapSize = computed(() => Number.isInteger(mapSize.cols) && Number.isInteger(mapSize.rows) && mapSize.cols >= 6 && mapSize.rows >= 6)
+
+function applyMapSize () {
+  emit('act', 'map:set', { ...mapSize })
+}
+const preset = ref(null)
+const artworkSize = computed(() => ARTWORK_SIZE[preset.value])
+const presetOptions = Object.entries(TERRAIN_PRESETS).map(([value, label]) => ({ value, label }))
+const regionOptions = Object.entries(WORLD_REGIONS).map(([value, region]) => ({ value, label: region.label }))
+const activeRegion = computed(() => WORLD_REGIONS[props.room.map.region])
+
+function applyPreset (selected) {
+  const apply = () => emit('act', 'terrain:preset', { preset: selected })
+  if (!props.room.map.artwork && !Object.keys(props.room.map.terrain ?? {}).length) return apply()
+  $q.dialog({
+    title: 'ใช้แผนที่สำเร็จรูป?',
+    message: 'ภาพแผนที่และภูมิประเทศที่วาดไว้จะถูกแทนที่',
+    cancel: true
+  }).onOk(apply)
+}
+function syncMapSize () {
+  const { cols, rows } = props.room.map
+  Object.assign(mapSize, { cols, rows })
+}
+watch([() => props.room.map.cols, () => props.room.map.rows], syncMapSize)
+watch(() => props.room.map.theme, theme => { mapTheme.value = theme })
 
 const monsterOptions = computed(() => data.monstersByRank.map(m => ({ label: `${splitName(m.name).th} · ${m.rank}`, value: m.id })))
 const npcOptions = computed(() => data.characters

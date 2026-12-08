@@ -19,7 +19,8 @@ let hostInfo = null
 let tunnel = null
 let tunnelStarting = null
 
-async function createWindow () {
+async function createWindow (options = {}) {
+  const testingPlayer = options.playerPort !== undefined
   const mainWindow = new BrowserWindow({
     icon: resolveElectronAssetsPath('icons/icon.png'), // Windows and Linux
     width: 1400,
@@ -32,7 +33,7 @@ async function createWindow () {
     webPreferences: {
       contextIsolation: true,
       sandbox: true,
-      preload: path.join(import.meta.dirname, 'electron-preload.cjs')
+      preload: testingPlayer ? undefined : path.join(import.meta.dirname, 'electron-preload.cjs')
     }
   })
 
@@ -42,10 +43,13 @@ async function createWindow () {
     return { action: 'deny' }
   })
 
+  const query = testingPlayer ? { playtest: 'player', room: `http://localhost:${options.playerPort}` } : {}
   if (import.meta.env.QUASAR_DEV) {
-    await mainWindow.loadURL(import.meta.env.QUASAR_APP_URL)
+    const url = new URL(import.meta.env.QUASAR_APP_URL)
+    for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value)
+    await mainWindow.loadURL(url.href)
   } else {
-    await mainWindow.loadFile('index.html')
+    await mainWindow.loadFile('index.html', { query })
   }
 
   if (import.meta.env.QUASAR_DEBUG) {
@@ -56,6 +60,12 @@ async function createWindow () {
     })
   }
 }
+
+ipcMain.handle('host:openPlayerTest', async () => {
+  if (!gameServer?.room.gmConnected()) return { ok: false, error: 'ให้ GM เข้าห้องก่อนเปิดหน้าต่างทดสอบ' }
+  await createWindow({ playerPort: hostInfo.port })
+  return { ok: true }
+})
 
 // ---- Host a multiplayer room from inside the app ----
 // the room is autosaved here after every action

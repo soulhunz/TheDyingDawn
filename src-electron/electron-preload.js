@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('dawnHost', {
   start: opts => ipcRenderer.invoke('host:start', opts),
   stop: () => ipcRenderer.invoke('host:stop'),
   status: () => ipcRenderer.invoke('host:status'),
+  openPlayerTest: () => ipcRenderer.invoke('host:openPlayerTest'),
   saveInfo: () => ipcRenderer.invoke('host:saveInfo'),
   startTunnel: () => ipcRenderer.invoke('tunnel:start'),
   stopTunnel: () => ipcRenderer.invoke('tunnel:stop'),

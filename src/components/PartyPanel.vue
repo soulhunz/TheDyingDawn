@@ -10,14 +10,14 @@
       <q-card-section class="q-pa-sm">
         <div class="row items-center no-wrap">
           <q-avatar size="30px" :style="{ background: c.color }" text-color="white" class="q-mr-sm">{{ initialOf(c.name) }}</q-avatar>
-          <div class="col ellipsis">
+          <div class="col party-character-name">
             <div class="text-weight-bold ellipsis">{{ c.name }}</div>
             <div class="text-caption text-dim ellipsis">
               Lv{{ c.level }} · {{ raceName(c.raceId) }} · {{ sourceName(c.source) }} · {{ ownerName(c.ownerId) }}
             </div>
           </div>
-          <q-btn flat round dense icon="badge" @click="$emit('view', c)"><q-tooltip>ดูการ์ดตัวละคร</q-tooltip></q-btn>
-          <q-btn v-if="canEdit(c)" flat round dense icon="more_vert">
+          <q-btn flat round dense icon="badge" class="party-character-action" aria-label="ดูการ์ดตัวละคร" @click="$emit('view', c)"><q-tooltip>ดูการ์ดตัวละคร</q-tooltip></q-btn>
+          <q-btn v-if="canEdit(c)" flat round dense icon="more_vert" class="party-character-action" aria-label="เมนูตัวละคร">
             <q-menu auto-close>
               <q-list dense style="min-width: 160px">
                 <q-item clickable @click="$emit('edit', c)"><q-item-section avatar><q-icon name="edit" /></q-item-section><q-item-section>แก้ไข</q-item-section></q-item>
@@ -72,3 +72,8 @@ const raceName = id => splitName(data.raceById[id]?.name ?? id).th
 const sourceName = id => splitName(data.sourceById[id]?.name ?? id).th
 const ownerName = id => props.room.players[id]?.name ?? '—'
 </script>
+
+<style scoped>
+.party-character-name { min-width: 0; }
+.party-character-action { flex: none; }
+</style>

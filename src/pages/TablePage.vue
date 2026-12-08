@@ -1,65 +1,94 @@
 <template>
-  <q-layout view="hHh LpR fFf">
-    <q-header bordered class="bg-dark" style="border-color: var(--dawn-line)">
-      <q-toolbar>
-        <q-btn flat dense round icon="menu" @click="leftOpen = !leftOpen" />
-        <q-icon name="wb_twilight" color="primary" size="24px" class="q-ml-sm" />
-        <div class="q-ml-sm column">
-          <div class="font-title text-subtitle1 dawn-title-glow">{{ room?.name ?? 'The Dying Dawn' }}</div>
-          <div v-if="room?.scene?.title" class="text-caption text-dim ellipsis" style="max-width: 40vw">
-            📜 {{ room.scene.title }}<span v-if="island"> · {{ splitName(island.name).th }}</span>
-          </div>
+  <q-layout view="hHh LpR fFf" class="table-layout">
+    <q-header bordered class="table-header">
+      <q-toolbar class="table-toolbar">
+        <q-btn v-if="room" flat dense icon="menu" class="toolbar-icon" aria-label="แผงปาร์ตี้และเครื่องมือ" :aria-expanded="leftOpen" @click="leftOpen = !leftOpen">
+          <q-tooltip>ปาร์ตี้และเครื่องมือ</q-tooltip>
+        </q-btn>
+        <DawnEmblem class="room-mark" />
+        <div class="room-heading">
+          <span v-if="room" class="room-brand">The Dying Dawn</span>
+          <div class="room-name ellipsis">{{ room?.name ?? 'The Dying Dawn' }}</div>
         </div>
         <q-space />
-        <q-chip dense :color="statusColor" text-color="white" :icon="room?.isGm ? 'workspace_premium' : 'person'">
-          {{ session.profile.name }}{{ room?.isGm ? ' (GM)' : '' }} · {{ statusLabel }}
-        </q-chip>
-        <q-chip dense outline color="grey-5" icon="group">{{ onlineCount }}</q-chip>
-        <q-btn flat dense icon="help_outline" @click="guideOpen = true"><q-tooltip>วิธีเล่น</q-tooltip></q-btn>
-        <q-btn flat dense icon="menu_book" to="/codex"><q-tooltip>คลังข้อมูล</q-tooltip></q-btn>
-        <q-btn flat dense icon="logout" @click="leave"><q-tooltip>ออกจากโต๊ะ</q-tooltip></q-btn>
-        <q-btn flat dense round icon="forum" @click="rightOpen = !rightOpen" />
+        <div class="table-presence" role="status">
+          <span class="connection-dot" :class="'bg-' + statusColor" />
+          <span class="connection-label">{{ statusLabel }}</span>
+          <q-icon v-if="room" name="group" size="17px" />
+          <span v-if="room" :aria-label="`ผู้เล่นออนไลน์ ${onlineCount} คน`">{{ onlineCount }}</span>
+        </div>
+        <div v-if="room" class="table-profile ellipsis">
+          <q-icon :name="room.isGm ? 'workspace_premium' : 'person'" size="17px" />
+          {{ session.profile.name }}<span v-if="room.isGm"> · GM</span><span v-else-if="session.playerTest"> · ผู้เล่นทดสอบ</span>
+        </div>
+        <q-btn v-if="room?.isGm && (session.hosting || !session.canHost)" flat dense no-caps icon="group_add" class="toolbar-icon" aria-label="เปิดหน้าต่างทดสอบผู้เล่น" @click="openPlayerTest">
+          <span class="gt-sm q-ml-xs">ทดสอบผู้เล่น</span>
+          <q-tooltip>เปิดหน้าต่างทดสอบผู้เล่น</q-tooltip>
+        </q-btn>
+        <q-btn flat dense icon="help_outline" class="toolbar-icon" aria-label="วิธีเล่น" @click="guideOpen = true"><q-tooltip>วิธีเล่น</q-tooltip></q-btn>
+        <q-btn flat dense icon="menu_book" class="toolbar-icon" aria-label="คลังข้อมูล" to="/codex"><q-tooltip>คลังข้อมูล</q-tooltip></q-btn>
+        <q-btn flat dense icon="logout" class="toolbar-icon" aria-label="ออกจากโต๊ะ" @click="leave"><q-tooltip>ออกจากโต๊ะ</q-tooltip></q-btn>
+        <q-btn v-if="room" flat dense icon="forum" class="toolbar-icon" :class="{ 'toolbar-icon-active': rightOpen }" aria-label="บันทึกการเล่น" :aria-expanded="rightOpen" @click="rightOpen = !rightOpen">
+          <q-tooltip>บันทึกการเล่น</q-tooltip>
+        </q-btn>
       </q-toolbar>
     </q-header>
 
     <template v-if="room">
-      <q-drawer v-model="leftOpen" side="left" bordered :width="340" class="bg-dark" style="border-color: var(--dawn-line)">
-        <q-tabs v-model="leftTab" dense active-color="primary" indicator-color="primary" no-caps>
-          <q-tab name="party" icon="groups" label="ปาร์ตี้" />
-          <q-tab name="token" icon="ads_click" label="การกระทำ" />
-          <q-tab v-if="room.isGm" name="gm" icon="workspace_premium" label="GM" />
-        </q-tabs>
-        <q-scroll-area class="fit" style="height: calc(100% - 50px)">
-          <div class="q-pa-sm">
-            <PartyPanel v-if="leftTab === 'party'" :room="room" :me="room.me" @edit="openEditor" @view="openSheet" @place="place" @remove="removeCharacter" />
-            <TokenActions
-              v-else-if="leftTab === 'token'"
-              :token="selectedToken" :character="selectedCharacter" :tokens="session.tokensList" :target-id="targetId"
-              :can-control="selectedToken ? canControl(selectedToken) : false" :is-gm="room.isGm"
-              @act="act" @target="targetId = $event"
-            />
-            <GmPanel v-else-if="leftTab === 'gm' && room.isGm" :room="room" @act="act" @export="exportCampaign" @import="importCampaign" />
-          </div>
-        </q-scroll-area>
+      <q-drawer v-model="leftOpen" side="left" bordered :width="308" class="table-drawer">
+        <div class="column no-wrap full-height">
+          <q-tabs v-model="leftTab" class="table-tabs" dense active-color="primary" indicator-color="primary" no-caps>
+            <q-tab name="party" icon="groups" label="ปาร์ตี้" />
+            <q-tab name="token" icon="ads_click" label="การกระทำ" />
+            <q-tab v-if="room.isGm" name="gm" icon="workspace_premium" label="GM" />
+          </q-tabs>
+          <q-scroll-area class="col table-tools-scroll">
+            <div class="q-pa-md">
+              <PartyPanel v-if="leftTab === 'party'" :room="room" :me="room.me" @edit="openEditor" @view="openSheet" @place="place" @remove="removeCharacter" />
+              <TokenActions
+                v-else-if="leftTab === 'token'"
+                :token="selectedToken" :character="selectedCharacter" :tokens="session.tokensList" :target-id="targetId"
+                :can-control="selectedToken ? canControl(selectedToken) : false" :is-gm="room.isGm"
+                @act="act" @target="targetId = $event"
+              />
+              <GmPanel v-else-if="leftTab === 'gm' && room.isGm" :room="room" @act="act" @choose-play-area="choosePlayArea" @export="exportCampaign" @import="importCampaign" />
+            </div>
+          </q-scroll-area>
+        </div>
       </q-drawer>
 
-      <q-drawer v-model="rightOpen" side="right" bordered :width="360" class="bg-dark" style="border-color: var(--dawn-line)">
-        <GameLog :log="room.log" :me="room.me" @chat="t => act('chat', { text: t })" @roll="r => act('roll', r)" />
+      <q-drawer v-model="rightOpen" side="right" bordered :width="316" class="table-drawer">
+        <div class="column no-wrap full-height">
+          <h2 class="log-heading"><q-icon name="forum" size="19px" /> บันทึกการเล่น</h2>
+          <GameLog class="col table-log" :log="room.log" :me="room.me" @chat="t => act('chat', { text: t })" @roll="r => act('roll', r)" />
+        </div>
       </q-drawer>
 
       <q-page-container>
-        <q-page class="column no-wrap" :style-fn="pageStyle">
+        <q-page class="column no-wrap table-page" :style-fn="pageStyle">
+          <header class="scene-heading">
+            <q-icon name="map" size="22px" />
+            <div class="scene-title">
+              <div v-if="region" class="scene-island ellipsis">{{ region.label }}<q-tooltip>{{ region.obstacles }}</q-tooltip></div>
+              <div v-else-if="island" class="scene-island ellipsis">{{ splitName(island.name).th }}</div>
+              <h1 class="ellipsis">{{ room.scene.title || 'แผนที่' }}</h1>
+            </div>
+            <span class="map-size">{{ room.map.cols }} × {{ room.map.rows }}</span>
+          </header>
           <CombatTracker :combat="room.combat" :tokens="room.tokens" :settings="room.settings" :is-gm="room.isGm" :me="room.me" @act="act" @select="selectToken" />
           <q-banner v-if="room.scene.text" dense class="scene-banner">
             <div class="prewrap text-body2">{{ room.scene.text }}</div>
           </q-banner>
-          <div class="col relative-position" style="min-height: 0">
+          <div class="col relative-position map-stage">
             <BattleMap
+              ref="battleMap"
               :map="room.map" :tokens="session.tokensList" :selected-id="selectedId" :target-id="targetId"
               :current-id="room.combat.currentTokenId" :can-move="canControl" :fog="room.fog" :is-gm="room.isGm"
               :walls="room.walls ?? []" :vision="room.vision ?? ''" :lighting="room.settings.lighting ?? { enabled: false }"
               @select="selectToken" @target="setTarget" @move="p => act('token:move', p)" @clear="selectedId = null; targetId = null"
               @fog="f => act(f.reveal ? 'fog:reveal' : 'fog:hide', { cells: f.cells })"
+              @terrain="p => act('terrain:paint', p)"
+              @play-area="p => act('map:play-area', p)"
               @wall="w => act('wall:add', w)" @wall-remove="id => act('wall:remove', { id })"
               @door="id => act('door:toggle', { id })"
               @door-lock="w => act('wall:update', { id: w.id, patch: { locked: !w.locked } })"
@@ -90,6 +119,7 @@ import { useQuasar, exportFile } from 'quasar'
 import { useSessionStore } from '@/stores/session.js'
 import { useDataStore } from '@/stores/data.js'
 import { splitName } from '@/game/sheet.js'
+import { WORLD_REGIONS } from '@/game/terrain.js'
 import PartyPanel from '@/components/PartyPanel.vue'
 import TokenActions from '@/components/TokenActions.vue'
 import GmPanel from '@/components/GmPanel.vue'
@@ -100,14 +130,21 @@ import CharacterEditor from '@/components/CharacterEditor.vue'
 import CharacterSheet from '@/components/CharacterSheet.vue'
 import DiceTray from '@/components/DiceTray.vue'
 import HowToPlay from '@/components/HowToPlay.vue'
+import DawnEmblem from '@/components/DawnEmblem.vue'
 
 const $q = useQuasar()
 const router = useRouter()
 const session = useSessionStore()
 const data = useDataStore()
 
-const leftOpen = ref(true)
-const rightOpen = ref(true)
+const leftOpen = ref($q.screen.gt.sm)
+const battleMap = ref(null)
+const rightOpen = ref($q.screen.gt.sm)
+
+function choosePlayArea (size) {
+  if ($q.screen.lt.md) leftOpen.value = false
+  battleMap.value?.beginAreaSelection(size)
+}
 const leftTab = ref('party')
 const selectedId = ref(null)
 const targetId = ref(null)
@@ -123,6 +160,7 @@ watch(guideOpen, v => {
 
 const room = computed(() => session.room)
 const island = computed(() => data.islandById[room.value?.scene?.islandId])
+const region = computed(() => WORLD_REGIONS[room.value?.map?.region])
 const onlineCount = computed(() => Object.values(room.value?.players ?? {}).filter(p => p.connected).length)
 const selectedToken = computed(() => room.value?.tokens[selectedId.value] ?? null)
 const selectedCharacter = computed(() => (selectedToken.value?.characterId ? room.value.characters[selectedToken.value.characterId] : null))
@@ -156,6 +194,23 @@ async function act (type, payload) {
   } catch (err) {
     $q.notify({ type: 'negative', message: err.message, timeout: 2500 })
     return undefined
+  }
+}
+
+async function openPlayerTest () {
+  try {
+    if (session.hosting && window.dawnHost?.openPlayerTest) {
+      const result = await window.dawnHost.openPlayerTest()
+      if (!result.ok) throw new Error(result.error)
+      return
+    }
+    const url = new URL(window.location.href)
+    url.searchParams.set('playtest', 'player')
+    url.searchParams.set('room', session.url)
+    url.hash = '/'
+    window.open(url.href, '_blank', 'noopener')
+  } catch (err) {
+    $q.notify({ type: 'negative', message: err.message })
   }
 }
 
@@ -229,10 +284,75 @@ async function leave () {
 </script>
 
 <style scoped>
+.table-layout { background: #100e0c; }
+.table-header { background: var(--dawn-wood); border-color: var(--dawn-frame); }
+.table-toolbar { min-height: 64px; gap: 8px; padding-inline: 16px; }
+.toolbar-icon { min-width: 36px; min-height: 36px; color: #c9b49a; }
+.toolbar-icon-active { background: #302318; color: #f4c57c; }
+.room-mark {
+  flex: 0 0 38px;
+  width: 38px;
+  height: 38px;
+}
+.room-heading, .scene-title { min-width: 0; }
+.room-brand { display: block; font-family: Georgia, serif; color: #d5a569; font-size: 11px; letter-spacing: .15em; text-transform: uppercase; }
+.room-name { color: #f7ead9; font-size: 16px; font-weight: 700; }
+.table-presence, .table-profile {
+  color: #d3c4b1;
+  font-size: 12px;
+  padding: 7px 10px;
+  border: 1px solid #433326;
+  border-radius: 7px;
+}
+.table-presence { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.table-profile { max-width: 180px; }
+.connection-dot { width: 7px; height: 7px; border-radius: 50%; }
+.table-drawer { background: #211710; border-color: var(--dawn-frame); }
+.table-tools-scroll :deep(.q-scrollarea__content) { width: 100%; }
+.table-tabs, .log-heading { min-height: 52px; border-bottom: 1px solid var(--dawn-line); background: var(--dawn-wood); }
+.log-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding-inline: 16px;
+  color: #ead7be;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+.log-heading .q-icon, .scene-heading > .q-icon { color: #e6af69; }
+.table-log { min-height: 0; }
+.table-page { min-width: 0; overflow: hidden; background: #17130f; }
+.scene-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 18px;
+  background: linear-gradient(100deg, #2b2017, #1d1712 75%);
+  border-bottom: 1px solid var(--dawn-line);
+}
+.scene-title { flex: 1; }
+.scene-title h1 { margin: 0; color: #f7ead9; font-size: 20px; font-weight: 700; line-height: 1.35; }
+.scene-island { color: #d3a475; font-size: 12px; }
+.map-size { color: #d3c4b1; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .scene-banner {
-  background: linear-gradient(90deg, rgba(155, 77, 202, 0.18), transparent);
+  background: #242019;
   border-bottom: 1px solid var(--dawn-line);
   max-height: 96px;
   overflow: auto;
+}
+.map-stage {
+  min-height: 0;
+  background: radial-gradient(ellipse at 50% 16%, #2c2219, transparent 72%), #120f0d;
+}
+@media (max-width: 700px) {
+  .table-toolbar { gap: 4px; padding-inline: 8px; }
+  .table-profile, .connection-label { display: none; }
+}
+@media (max-width: 420px) {
+  .room-mark { display: none; }
+  .toolbar-icon { min-width: 32px; }
+  .table-presence { padding-inline: 6px; }
 }
 </style>

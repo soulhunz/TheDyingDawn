@@ -1,20 +1,26 @@
 <template>
-  <div class="map-wrap" @wheel.ctrl.prevent="onZoom">
+  <div ref="mapWrap" class="map-wrap" @wheel.prevent="onZoom">
     <div
-      ref="boardRef" class="board" :class="{ painting: Boolean(fogMode || wallMode) }"
+      ref="mapSurface" class="map-surface" :class="{ panning: isPanning || areaDrag, 'selecting-area': selectingArea, 'cropped-area': croppedArea }" :style="surfaceStyle"
+      @pointerdown.self="onSurfacePointerDown" @pointermove="onBoardPointerMove"
+      @pointerup="onSurfacePointerUp" @pointercancel="onSurfacePointerCancel" @lostpointercapture="onSurfacePointerCancel"
+    >
+    <div
+      v-show="!selectingArea" ref="boardRef" class="board"
+      :class="{ painting: Boolean(fogMode || wallMode || terrainMode), 'terrain-painting': terrainMode, 'pan-tool': panTool, panning: isPanning }"
       :style="{
         width: `${map.cols * cell}px`, height: `${map.rows * cell}px`,
-        backgroundColor: theme.bg,
-        backgroundImage: `linear-gradient(${theme.grid} 1px, transparent 1px), linear-gradient(90deg, ${theme.grid} 1px, transparent 1px)`,
+        left: `${(croppedArea ? 0 : origin.x) * cell}px`, top: `${(croppedArea ? 0 : origin.y) * cell}px`,
+        backgroundImage: boardImage,
         backgroundSize: `${cell}px ${cell}px`
       }"
-      @click.self="!fogMode && !wallMode && $emit('clear')"
+      @click.self="onBoardClick"
       @pointerdown="onBoardPointerDown"
-      @pointermove="onBoardPointerMove"
       @contextmenu.prevent="wallStart = null"
     >
-      <canvas v-show="fog.enabled" ref="fogRef" class="fog-layer" :width="map.cols * cell" :height="map.rows * cell" />
-      <canvas v-show="lighting.enabled" ref="visionRef" class="fog-layer vision-layer" :width="map.cols * cell" :height="map.rows * cell" />
+      <canvas ref="terrainRef" class="terrain-layer" :width="map.cols * TERRAIN_PIXELS" :height="map.rows * TERRAIN_PIXELS" />
+      <canvas v-show="fog.enabled" ref="fogRef" class="fog-layer" :width="map.cols" :height="map.rows" />
+      <canvas v-show="lighting.enabled" ref="visionRef" class="fog-layer vision-layer" :width="map.cols" :height="map.rows" />
       <svg class="wall-layer" :class="{ erasing: wallMode === 'erase' }" :width="map.cols * cell" :height="map.rows * cell">
         <g v-for="w in walls" :key="w.id">
           <line
@@ -28,10 +34,13 @@
           >
             <title>{{ wallTitle(w) }}</title>
           </line>
-          <text
+          <svg
             v-if="w.door && w.locked" :x="(w.x1 + w.x2) * cell / 2" :y="(w.y1 + w.y2) * cell / 2"
-            text-anchor="middle" dominant-baseline="middle" class="door-lock"
-          >🔒</text>
+            width="16" height="16" viewBox="0 0 16 16" class="door-lock" aria-hidden="true"
+          >
+            <path d="M8 1 14 4v8l-6 3-6-3V4Z" fill="#2f2017" stroke="#dcaa68" />
+            <path d="M6 7V6a2 2 0 0 1 4 0v1M5 7h6v4H5z" fill="none" stroke="#f6cf92" />
+          </svg>
         </g>
         <line
           v-if="wallStart && wallHover" class="wall preview" :class="{ door: wallMode === 'door' }"
@@ -63,8 +72,35 @@
         </q-tooltip>
       </div>
     </div>
+      <div v-if="selectingArea && areaDraft" class="area-preview" :style="areaPreviewStyle" />
+    </div>
     <div class="zoom-ctl dawn-panel row items-center no-wrap">
+      <template v-if="selectingArea">
+        <span class="q-px-sm">
+          กรอบ {{ areaDraft.cols }} × {{ areaDraft.rows }} ช่อง
+          <q-tooltip>ลากในกรอบเพื่อย้ายกรอบ · ลากนอกกรอบเพื่อเลื่อนภาพ · คลิกนอกกรอบเพื่อวาง</q-tooltip>
+        </span>
+        <q-btn flat dense no-caps size="sm" icon="close" label="ยกเลิก" @click="cancelAreaSelection" />
+        <q-btn unelevated dense no-caps size="sm" color="primary" icon="check" label="ยืนยันเขตเล่น" :disable="!areaDraft || Boolean(areaDrag)" @click="confirmArea" />
+      </template>
+      <template v-else>
       <template v-if="isGm">
+        <q-btn v-if="artworkSize" flat dense round icon="my_location" size="sm" aria-label="เลือกเขตเล่นบนภาพ" @click="beginAreaSelection()">
+          <q-tooltip>เลือกเขตเล่นบนภาพ</q-tooltip>
+        </q-btn>
+        <q-btn flat dense no-caps size="sm" icon="palette" :color="terrainMode ? 'primary' : undefined" aria-label="แปรงภูมิประเทศ">
+          <q-tooltip>แปรงภูมิประเทศ</q-tooltip>
+          <q-menu auto-close>
+            <q-list dense style="min-width: 180px">
+              <q-item v-for="(tile, kind) in TERRAIN" :key="kind" clickable :active="terrainMode === kind" @click="selectTerrain(kind)">
+                <q-item-section avatar><span class="terrain-swatch" :style="{ background: tile.color }" /></q-item-section>
+                <q-item-section>{{ tile.label }}</q-item-section>
+              </q-item>
+              <q-item clickable :active="terrainMode === 'erase'" @click="selectTerrain('erase')"><q-item-section>ลบภูมิประเทศ</q-item-section></q-item>
+              <q-item v-if="terrainMode" clickable @click="selectTerrain(null)"><q-item-section>ออกจากแปรง</q-item-section></q-item>
+            </q-list>
+          </q-menu>
+        </q-btn>
         <q-btn flat dense round size="sm" icon="border_style" :color="wallMode === 'wall' ? 'primary' : undefined" @click="toggleWallMode('wall')">
           <q-tooltip>วาดกำแพง (คลิกทีละจุด · คลิกขวา/Esc เพื่อจบ)</q-tooltip>
         </q-btn>
@@ -89,11 +125,19 @@
         <q-btn flat dense round size="sm" icon="cloud" :color="fogMode === 'hide' ? 'primary' : undefined" @click="toggleFogMode('hide')">
           <q-tooltip>แปรงปิดหมอก</q-tooltip>
         </q-btn>
-        <q-btn flat dense no-caps size="sm" :label="`${brush}×${brush}`" @click="cycleBrush"><q-tooltip>ขนาดแปรง</q-tooltip></q-btn>
         <q-separator vertical spaced />
       </template>
-      <q-btn flat dense round icon="remove" size="sm" @click="cell = Math.max(24, cell - 6)" />
-      <q-btn flat dense round icon="add" size="sm" @click="cell = Math.min(96, cell + 6)" />
+      <q-btn v-if="isGm && (fog.enabled || terrainMode)" flat dense no-caps size="sm" :label="`${brush}×${brush}`" @click="cycleBrush"><q-tooltip>ขนาดแปรง</q-tooltip></q-btn>
+      <q-btn flat dense round icon="pan_hand" size="sm" :color="panTool ? 'primary' : undefined" aria-label="เครื่องมือเลื่อนแผนที่"
+        :aria-pressed="panTool" @click="togglePanTool"
+      ><q-tooltip>เครื่องมือเลื่อนแผนที่</q-tooltip></q-btn>
+      <q-btn flat dense round icon="grid_on" size="sm" aria-label="พอดีหน้าจอ" @click="fitMap"><q-tooltip>ดูแผนที่ทั้งหมด</q-tooltip></q-btn>
+      <q-btn v-if="activeRegion && !croppedArea" flat dense round icon="gps_fixed" size="sm" aria-label="กลับไปพื้นที่เล่น" @click="focusRegion">
+        <q-tooltip>กลับไป {{ activeRegion.label }}</q-tooltip>
+      </q-btn>
+      <q-btn flat dense round icon="remove" size="sm" aria-label="ซูมออก" :disable="cell <= MIN_CELL" @click="cell = zoomSize(-1, 6)" />
+      <q-btn flat dense round icon="add" size="sm" aria-label="ซูมเข้า" :disable="cell >= 96" @click="cell = zoomSize(1, 6)" />
+      </template>
     </div>
   </div>
 </template>
@@ -101,6 +145,15 @@
 <script setup>
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { MAP_THEMES, initialOf } from '@/game/rules.js'
+import { ARTWORK_SIZE, MAP_LIMITS, TERRAIN, WORLD_REGIONS } from '@/game/terrain.js'
+import northernVillage from '@/assets/maps/northern-village.webp'
+import northernRealm from '@/assets/maps/northern-realm.webp'
+import worldAtlas from '@/assets/maps/world-atlas.webp'
+import northernCapital from '@/assets/maps/northern-realm-large.webp'
+import southernExpanse from '@/assets/maps/southern-expanse.webp'
+import easternRifts from '@/assets/maps/eastern-rifts.webp'
+import westernIsles from '@/assets/maps/western-isles.webp'
+import worldTree from '@/assets/maps/world-tree.webp'
 import { decodeFog, getCell, isAreaRevealed } from '@/game/fog.js'
 
 const props = defineProps({
@@ -117,14 +170,27 @@ const props = defineProps({
   lighting: { type: Object, default: () => ({ enabled: false }) },
   isGm: { type: Boolean, default: false }
 })
-const emit = defineEmits(['select', 'target', 'move', 'clear', 'fog', 'wall', 'wall-remove', 'door', 'door-lock'])
+const emit = defineEmits(['select', 'target', 'move', 'clear', 'fog', 'terrain', 'play-area', 'wall', 'wall-remove', 'door', 'door-lock'])
 
+const TERRAIN_PIXELS = 12
+const MIN_CELL = 0.5
+const mapWrap = ref(null)
+const mapSurface = ref(null)
 const boardRef = ref(null)
+const terrainRef = ref(null)
 const fogRef = ref(null)
 const visionRef = ref(null)
 const cell = ref(48)
 const drag = ref(null)
 const fogMode = ref(null) // null | 'reveal' | 'hide'
+const terrainMode = ref(null)
+const panTool = ref(false)
+const selectingArea = ref(false)
+const areaDraft = ref(null)
+const areaDrag = ref(null)
+const isPanning = ref(false)
+let pan = null
+let skipBoardClick = false
 const brush = ref(1)
 const wallMode = ref(null) // null | 'wall' | 'door' | 'erase'
 const wallStart = ref(null)
@@ -136,6 +202,40 @@ const asPlayer = computed(() => !props.isGm || (preview.value && props.lighting.
 let paint = null
 
 const theme = computed(() => MAP_THEMES[props.map.theme] ?? MAP_THEMES.dungeon)
+const artworkById = { northernVillage, northernRealm, northernCapital, southernExpanse, easternRifts, westernIsles, worldTree, worldAtlas }
+const overviewArt = new Set(['northernRealm', ...Object.values(WORLD_REGIONS).map(region => region.artwork)])
+const artworkSize = computed(() => ARTWORK_SIZE[props.map.artwork])
+const origin = computed(() => ({ x: props.map.originX ?? 0, y: props.map.originY ?? 0 }))
+const croppedArea = computed(() => props.map.areaLocked && !selectingArea.value)
+const surfaceSize = computed(() => {
+  if (croppedArea.value) return props.map
+  return {
+    cols: Math.max(artworkSize.value?.cols ?? 0, origin.value.x + props.map.cols),
+    rows: Math.max(artworkSize.value?.rows ?? 0, origin.value.y + props.map.rows)
+  }
+})
+const areaPreviewStyle = computed(() => {
+  const area = areaDraft.value
+  return { left: `${area.originX * cell.value}px`, top: `${area.originY * cell.value}px`,
+    width: `${area.cols * cell.value}px`, height: `${area.rows * cell.value}px` }
+})
+const surfaceStyle = computed(() => {
+  const size = artworkSize.value
+  return {
+    width: `${surfaceSize.value.cols * cell.value}px`,
+    height: `${surfaceSize.value.rows * cell.value}px`,
+    backgroundColor: theme.value.bg,
+    backgroundImage: size ? `url("${artworkById[props.map.artwork]}")` : undefined,
+    backgroundSize: size ? `${size.cols * cell.value}px ${size.rows * cell.value}px` : undefined,
+    backgroundPosition: croppedArea.value ? `${-origin.value.x * cell.value}px ${-origin.value.y * cell.value}px` : undefined
+  }
+})
+const activeRegion = computed(() => WORLD_REGIONS[props.map.region])
+const boardImage = computed(() => {
+  if (cell.value < 3) return 'none'
+  const grid = artworkSize.value ? 'rgba(21, 21, 17, .43)' : theme.value.grid
+  return `linear-gradient(${grid} 1px, transparent 1px), linear-gradient(90deg, ${grid} 1px, transparent 1px)`
+})
 const sizeOf = t => t.size ?? 1
 
 // players only receive what they can see; the GM preview hides the rest locally
@@ -167,10 +267,11 @@ function tokenStyle (t) {
 }
 
 function cellFromEvent (e) {
-  const rect = boardRef.value.getBoundingClientRect()
+  const board = boardRef.value
+  const rect = board.getBoundingClientRect()
   return {
-    x: Math.min(props.map.cols - 1, Math.max(0, Math.floor((e.clientX - rect.left) / cell.value))),
-    y: Math.min(props.map.rows - 1, Math.max(0, Math.floor((e.clientY - rect.top) / cell.value)))
+    x: Math.min(props.map.cols - 1, Math.max(0, Math.floor((e.clientX - rect.left - board.clientLeft) / cell.value))),
+    y: Math.min(props.map.rows - 1, Math.max(0, Math.floor((e.clientY - rect.top - board.clientTop) / cell.value)))
   }
 }
 
@@ -208,13 +309,94 @@ function onPointerDown (e, t) {
   el.addEventListener('pointercancel', up)
 }
 
-function onZoom (e) {
-  cell.value = Math.min(96, Math.max(24, cell.value + (e.deltaY < 0 ? 4 : -4)))
+function zoomSize (direction, step) {
+  const change = cell.value < 8 ? Math.max(.25, cell.value / 4) : step
+  return Math.min(96, Math.max(MIN_CELL, cell.value + direction * change))
+}
+
+async function onZoom (e) {
+  if (!e.deltaY || isPanning.value) return
+  const size = zoomSize(e.deltaY < 0 ? 1 : -1, 4)
+  if (size === cell.value) return
+
+  const board = mapSurface.value
+  const wrap = mapWrap.value
+  const before = board.getBoundingClientRect()
+  const x = (e.clientX - before.left - board.clientLeft) / cell.value
+  const y = (e.clientY - before.top - board.clientTop) / cell.value
+  cell.value = size
+  await nextTick()
+  if (mapWrap.value !== wrap) return
+  const after = board.getBoundingClientRect()
+  wrap.scrollLeft += after.left + board.clientLeft + x * size - e.clientX
+  wrap.scrollTop += after.top + board.clientTop + y * size - e.clientY
+}
+
+function fitMap () {
+  const { clientWidth, clientHeight } = mapWrap.value
+  cell.value = Math.min(96, Math.max(MIN_CELL, Math.floor(4 * Math.min(
+    (clientWidth - 54) / surfaceSize.value.cols, (clientHeight - 78) / surfaceSize.value.rows
+  )) / 4))
+}
+
+async function focusRegion () {
+  const region = activeRegion.value
+  const wrap = mapWrap.value
+  if (!region || !wrap) return
+  const atlas = artworkSize.value
+  cell.value = Math.min(96, Math.max(2, Math.floor(Math.min(
+    (wrap.clientWidth - 54) / (atlas.cols * region.w), (wrap.clientHeight - 78) / (atlas.rows * region.h)
+  ))))
+  await nextTick()
+  if (mapWrap.value !== wrap || activeRegion.value !== region) return
+  const rect = mapSurface.value.getBoundingClientRect()
+  const viewport = wrap.getBoundingClientRect()
+  wrap.scrollLeft += rect.left - viewport.left + mapSurface.value.clientLeft + (region.x + region.w / 2) * atlas.cols * cell.value - wrap.clientWidth / 2
+  wrap.scrollTop += rect.top - viewport.top + mapSurface.value.clientTop + (region.y + region.h / 2) * atlas.rows * cell.value - wrap.clientHeight / 2
+}
+
+function selectTerrain (kind) {
+  terrainMode.value = kind
+  if (!kind) return
+  panTool.value = false
+  fogMode.value = null
+  wallMode.value = null
+  wallStart.value = null
+}
+
+const terrainPaths = Object.fromEntries(Object.entries(TERRAIN).map(([kind, tile]) => [kind, new Path2D(tile.shape)]))
+function drawTerrain (draft) {
+  const canvas = terrainRef.value
+  if (!canvas) return
+  const ctx = canvas.getContext('2d')
+  const tiles = { ...props.map.terrain }
+  if (draft) {
+    for (const key of draft.cells.keys()) {
+      if (draft.kind === null) delete tiles[key]
+      else tiles[key] = draft.kind
+    }
+  }
+  ctx.clearRect(0, 0, canvas.width, canvas.height)
+  for (const [key, kind] of Object.entries(tiles)) {
+    const tile = TERRAIN[kind]
+    if (!tile) continue
+    const [x, y] = key.split(',').map(Number)
+    ctx.fillStyle = tile.color
+    ctx.globalAlpha = 0.28
+    ctx.fillRect(x * TERRAIN_PIXELS, y * TERRAIN_PIXELS, TERRAIN_PIXELS, TERRAIN_PIXELS)
+    ctx.save()
+    ctx.translate(x * TERRAIN_PIXELS, y * TERRAIN_PIXELS)
+    ctx.scale(TERRAIN_PIXELS / 24, TERRAIN_PIXELS / 24)
+    ctx.globalAlpha = 0.9
+    ctx.fill(terrainPaths[kind])
+    ctx.restore()
+  }
 }
 
 // ---------- fog of war ----------
 function toggleFogMode (mode) {
   fogMode.value = fogMode.value === mode ? null : mode
+  if (fogMode.value) panTool.value = false
 }
 
 function cycleBrush () {
@@ -226,7 +408,6 @@ function drawFog () {
   if (!cv || !props.fog.enabled) return
   const ctx = cv.getContext('2d')
   const { cols, rows } = props.map
-  const c = cell.value
   const bits = decodeFog(props.fog.revealed, cols, rows)
   ctx.clearRect(0, 0, cv.width, cv.height)
   ctx.fillStyle = asPlayer.value ? 'rgba(8, 6, 5, 0.95)' : 'rgba(0, 0, 0, 0.45)'
@@ -234,7 +415,7 @@ function drawFog () {
     for (let x = 0; x < cols; x++) {
       let revealed = getCell(bits, cols, x, y) === 1
       if (paint?.cells.has(`${x},${y}`)) revealed = paint.reveal
-      if (!revealed) ctx.fillRect(x * c, y * c, c, c)
+      if (!revealed) ctx.fillRect(x, y, 1, 1)
     }
   }
 }
@@ -248,7 +429,6 @@ function drawVision () {
   ctx.clearRect(0, 0, cv.width, cv.height)
   if (!props.lighting.enabled) return
   const { cols, rows } = props.map
-  const c = cell.value
   const seen = decodeFog(props.vision, cols, rows)
   const fogBits = props.fog.enabled ? decodeFog(props.fog.revealed, cols, rows) : null
   ctx.fillStyle = asPlayer.value ? 'rgba(4, 3, 8, 0.78)' : 'rgba(30, 10, 60, 0.28)'
@@ -257,7 +437,7 @@ function drawVision () {
       if (getCell(seen, cols, x, y)) continue
       // unexplored fog is already drawn opaque by the fog layer
       if (asPlayer.value && fogBits && !getCell(fogBits, cols, x, y)) continue
-      ctx.fillRect(x * c, y * c, c, c)
+    ctx.fillRect(x, y, 1, 1)
     }
   }
 }
@@ -265,14 +445,19 @@ function drawVision () {
 function toggleWallMode (mode) {
   wallMode.value = wallMode.value === mode ? null : mode
   wallStart.value = null
-  if (wallMode.value) fogMode.value = null
+  if (wallMode.value) {
+    fogMode.value = null
+    terrainMode.value = null
+    panTool.value = false
+  }
 }
 
 function vertexFromEvent (e) {
-  const rect = boardRef.value.getBoundingClientRect()
+  const board = boardRef.value
+  const rect = board.getBoundingClientRect()
   return {
-    x: Math.min(props.map.cols, Math.max(0, Math.round((e.clientX - rect.left) / cell.value))),
-    y: Math.min(props.map.rows, Math.max(0, Math.round((e.clientY - rect.top) / cell.value)))
+    x: Math.min(props.map.cols, Math.max(0, Math.round((e.clientX - rect.left - board.clientLeft) / cell.value))),
+    y: Math.min(props.map.rows, Math.max(0, Math.round((e.clientY - rect.top - board.clientTop) / cell.value)))
   }
 }
 
@@ -288,7 +473,130 @@ function onWallPointerDown (e) {
 }
 
 function onBoardPointerMove (e) {
+  if (areaDrag.value?.id === e.pointerId) {
+    const pointer = surfaceCell(e)
+    previewArea(pointer.x - areaDrag.value.offsetX, pointer.y - areaDrag.value.offsetY, areaDraft.value.cols, areaDraft.value.rows)
+    return
+  }
+  if (pan?.id === e.pointerId) {
+    const dx = e.clientX - pan.x
+    const dy = e.clientY - pan.y
+    if (!isPanning.value && Math.hypot(dx, dy) < 4) return
+    isPanning.value = true
+    skipBoardClick = true
+    mapWrap.value.scrollLeft = pan.left - dx
+    mapWrap.value.scrollTop = pan.top - dy
+    return
+  }
   wallHover.value = wallMode.value && wallMode.value !== 'erase' ? vertexFromEvent(e) : null
+}
+
+function togglePanTool () {
+  panTool.value = !panTool.value
+  if (!panTool.value) return
+  fogMode.value = null
+  terrainMode.value = null
+  wallMode.value = null
+  wallStart.value = null
+}
+
+function startPan (e, placeArea = false) {
+  const wrap = mapWrap.value
+  if (!placeArea && wrap.scrollWidth <= wrap.clientWidth && wrap.scrollHeight <= wrap.clientHeight) return
+  pan = { id: e.pointerId, x: e.clientX, y: e.clientY, left: wrap.scrollLeft, top: wrap.scrollTop, placeArea }
+  e.currentTarget.setPointerCapture(e.pointerId)
+}
+
+function onSurfacePointerDown (e) {
+  if (!e.isPrimary || e.button !== 0) return
+  if (!selectingArea.value) {
+    startPan(e)
+    return
+  }
+  const start = surfaceCell(e)
+  const { originX, originY, cols, rows } = areaDraft.value
+  const inside = start.x >= originX && start.x < originX + cols && start.y >= originY && start.y < originY + rows
+  if (!inside) {
+    startPan(e, true)
+    return
+  }
+  areaDrag.value = { id: e.pointerId, offsetX: start.x - areaDraft.value.originX, offsetY: start.y - areaDraft.value.originY }
+  e.currentTarget.setPointerCapture(e.pointerId)
+}
+
+function onSurfacePointerUp (e) {
+  if (selectingArea.value && pan?.id === e.pointerId && pan.placeArea && !isPanning.value) {
+    const point = surfaceCell(e)
+    const { cols, rows } = areaDraft.value
+    previewArea(point.x - Math.floor(cols / 2), point.y - Math.floor(rows / 2), cols, rows)
+  }
+  if (areaDrag.value?.id === e.pointerId) areaDrag.value = null
+  endPan(e)
+}
+
+function onSurfacePointerCancel (e) {
+  if (areaDrag.value?.id === e.pointerId) areaDrag.value = null
+  endPan(e)
+}
+
+function surfaceCell (e) {
+  const surface = mapSurface.value
+  const rect = surface.getBoundingClientRect()
+  const { cols, rows } = artworkSize.value
+  return {
+    x: Math.min(cols - 1, Math.max(0, Math.floor((e.clientX - rect.left - surface.clientLeft) / cell.value))),
+    y: Math.min(rows - 1, Math.max(0, Math.floor((e.clientY - rect.top - surface.clientTop) / cell.value)))
+  }
+}
+
+function previewArea (x, y, width, height) {
+  const art = artworkSize.value
+  const cols = Math.min(art.cols, MAP_LIMITS.cols, Math.max(6, width))
+  const rows = Math.min(art.rows, MAP_LIMITS.rows, Math.max(6, height))
+  areaDraft.value = {
+    cols, rows,
+    originX: Math.min(art.cols - cols, Math.max(0, x)),
+    originY: Math.min(art.rows - rows, Math.max(0, y))
+  }
+}
+
+function beginAreaSelection (size) {
+  if (!props.isGm || !artworkSize.value) return
+  const art = artworkSize.value
+  const { cols, rows } = size ?? (props.map.areaLocked ? props.map : { cols: 24, rows: 16 })
+  const centerX = props.map.areaLocked ? origin.value.x + props.map.cols / 2 : art.cols / 2
+  const centerY = props.map.areaLocked ? origin.value.y + props.map.rows / 2 : art.rows / 2
+  previewArea(Math.floor(centerX - cols / 2), Math.floor(centerY - rows / 2), cols, rows)
+  selectingArea.value = true
+  nextTick(fitMap)
+}
+
+defineExpose({ beginAreaSelection })
+
+function cancelAreaSelection () {
+  selectingArea.value = false
+  areaDraft.value = null
+  areaDrag.value = null
+  pan = null
+  isPanning.value = false
+  nextTick(fitMap)
+}
+
+function confirmArea () {
+  if (!props.isGm || !areaDraft.value || areaDrag.value) return
+  emit('play-area', areaDraft.value)
+  cancelAreaSelection()
+}
+
+function endPan (e) {
+  if (pan?.id !== e.pointerId) return
+  pan = null
+  isPanning.value = false
+}
+
+function onBoardClick () {
+  if (!skipBoardClick && !panTool.value && !fogMode.value && !wallMode.value && !terrainMode.value) emit('clear')
+  skipBoardClick = false
 }
 
 function onWallClick (w) {
@@ -304,21 +612,30 @@ function wallTitle (w) {
 
 function onKey (e) {
   if (e.key === 'Escape') {
+    if (selectingArea.value) cancelAreaSelection()
+    panTool.value = false
+    if (terrainMode.value) terrainMode.value = null
     if (wallStart.value) wallStart.value = null
     else wallMode.value = null
   }
 }
 
 function onBoardPointerDown (e) {
-  if (wallMode.value && props.isGm && e.button === 0) {
+  if (e.button !== 0 || !e.isPrimary) return
+  skipBoardClick = false
+  if (wallMode.value && props.isGm) {
     if (wallMode.value !== 'erase') onWallPointerDown(e)
     return
   }
-  if (!fogMode.value || !props.isGm || e.button !== 0) return
+  if ((!fogMode.value && !terrainMode.value) || !props.isGm) {
+    startPan(e)
+    return
+  }
   const el = boardRef.value
   el.setPointerCapture(e.pointerId)
-  const current = { reveal: fogMode.value === 'reveal', cells: new Map(), done: false }
-  paint = current
+  const paintingTerrain = Boolean(terrainMode.value)
+  const current = { kind: terrainMode.value === 'erase' ? null : terrainMode.value, reveal: fogMode.value === 'reveal', cells: new Map(), done: false }
+  if (!paintingTerrain) paint = current
   const r = Math.floor(brush.value / 2)
   const add = ev => {
     const c = cellFromEvent(ev)
@@ -329,12 +646,18 @@ function onBoardPointerDown (e) {
         if (x >= 0 && y >= 0 && x < props.map.cols && y < props.map.rows) current.cells.set(`${x},${y}`, [x, y])
       }
     }
-    drawFog()
+    if (paintingTerrain) drawTerrain(current)
+    else drawFog()
   }
-  const up = () => {
+  const up = ev => {
     el.removeEventListener('pointermove', add)
     el.removeEventListener('pointerup', up)
     el.removeEventListener('pointercancel', up)
+    if (paintingTerrain) {
+      if (ev.type !== 'pointercancel' && current.cells.size) emit('terrain', { kind: current.kind, cells: [...current.cells.values()] })
+      drawTerrain()
+      return
+    }
     current.done = true
     if (current.cells.size) emit('fog', { reveal: current.reveal, cells: [...current.cells.values()] })
     // keep the preview until the server confirms (or give up if nothing comes back)
@@ -354,9 +677,30 @@ watch([() => props.fog.enabled, () => props.isGm, () => props.map.cols, () => pr
 watch(() => props.fog.enabled, on => { if (!on) fogMode.value = null })
 watch([() => props.vision, () => props.lighting.enabled, () => props.fog.revealed, () => props.fog.enabled,
   () => props.map.cols, () => props.map.rows, cell, asPlayer], () => nextTick(drawVision))
-watch(fogMode, m => { if (m) wallMode.value = null })
-watch(() => props.isGm, gm => { if (!gm) { wallMode.value = null; preview.value = false } })
+watch(fogMode, m => { if (m) { wallMode.value = null; terrainMode.value = null } })
+watch([() => props.map.terrain, () => props.map.cols, () => props.map.rows], () => nextTick(() => drawTerrain()))
+watch([() => props.map.artwork, () => props.map.region], ([artwork, region]) => {
+  if (selectingArea.value) cancelAreaSelection()
+  if (artwork === 'worldAtlas') nextTick(region && !croppedArea.value ? focusRegion : fitMap)
+  if (overviewArt.has(artwork)) nextTick(fitMap)
+})
+watch([() => props.map.areaLocked, () => props.map.cols, () => props.map.rows, () => props.map.originX, () => props.map.originY], () => {
+  if (croppedArea.value) nextTick(fitMap)
+})
+watch(() => props.isGm, gm => {
+  if (gm) return
+  if (selectingArea.value) cancelAreaSelection()
+  wallMode.value = null
+  terrainMode.value = null
+  preview.value = false
+})
 onMounted(() => {
+  if (croppedArea.value || overviewArt.has(props.map.artwork)) fitMap()
+  else if (props.map.artwork === 'worldAtlas') {
+    if (activeRegion.value) focusRegion()
+    else fitMap()
+  }
+  drawTerrain()
   drawFog()
   drawVision()
   window.addEventListener('keydown', onKey)
@@ -370,26 +714,49 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   overflow: auto;
   width: 100%;
   height: 100%;
-  padding: 24px;
+  padding: clamp(12px, 2vw, 24px);
 }
-.board {
+.map-surface {
   position: relative;
+  box-sizing: content-box;
   margin: auto;
   border: 2px solid var(--dawn-line);
   border-radius: 6px;
-  box-shadow: 0 0 40px rgba(0, 0, 0, 0.6) inset, 0 10px 40px rgba(0, 0, 0, 0.5);
+  background-repeat: no-repeat;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
   user-select: none;
   touch-action: none;
-  &.painting { cursor: crosshair; }
-  &.painting .token { pointer-events: none; }
+  cursor: grab;
+  &.panning { cursor: grabbing; }
+  &.selecting-area { cursor: grab; }
+  &.selecting-area.panning { cursor: grabbing; }
+  &.cropped-area { overflow: hidden; }
 }
-.fog-layer {
+.area-preview {
+  position: absolute;
+  pointer-events: none;
+  border: 2px solid #f3c46f;
+  background: #e9ae4629;
+  box-shadow: 0 0 0 2px #17110d99;
+}
+.board {
+  position: absolute;
+  box-shadow: inset 0 0 0 1px #e5b46b80;
+  &.painting { cursor: crosshair; }
+  &.panning { cursor: grabbing; }
+  &.painting .token, &.pan-tool .token, &.pan-tool .wall-hit, &.terrain-painting .wall-hit { pointer-events: none; }
+}
+.terrain-layer, .fog-layer {
   position: absolute;
   top: 0;
   left: 0;
   pointer-events: none;
+  width: 100%;
+  height: 100%;
   z-index: 0;
 }
+.fog-layer { image-rendering: pixelated; }
+.terrain-swatch { display: block; width: 15px; height: 15px; border-radius: 3px; }
 .vision-layer { filter: blur(4px); }
 .wall-layer {
   position: absolute;
@@ -417,7 +784,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   &:hover { stroke: rgba(246, 196, 106, 0.3); }
 }
 .erasing .wall-hit:hover { stroke: rgba(255, 82, 82, 0.45); }
-.door-lock { font-size: 13px; pointer-events: none; }
+.door-lock { transform: translate(-8px, -8px); pointer-events: none; }
 .vertex { fill: #f6c46a; stroke: #000; stroke-width: 1.5; }
 .token {
   position: absolute;
@@ -481,6 +848,16 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 }
 .hidden-icon { position: absolute; top: 0; right: 0; color: #fff; }
 .lock-icon { position: absolute; top: 0; left: 0; color: #f6c46a; }
-.zoom-ctl { position: sticky; float: right; bottom: 8px; right: 8px; padding: 2px; z-index: 10; width: fit-content; }
+.zoom-ctl {
+  position: sticky;
+  float: right;
+  bottom: 8px;
+  right: 8px;
+  padding: 4px;
+  z-index: 10;
+  width: fit-content;
+  background: #211a14;
+  box-shadow: 0 4px 16px #0008;
+}
 @keyframes spin { to { transform: rotate(360deg); } }
 </style>

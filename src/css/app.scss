@@ -7,6 +7,11 @@
   --dawn-panel-2: #221d17;
   --dawn-line: rgba(200, 137, 43, 0.22);
   --dawn-text-dim: rgba(255, 240, 220, 0.62);
+  --dawn-brass: #f4cb90;
+  --dawn-frame: #7f593a;
+  --dawn-paper: #ecd8b0;
+  --dawn-paper-ink: #352219;
+  --dawn-wood: repeating-linear-gradient(4deg, #e8ac610d 0 1px, transparent 1px 7px), linear-gradient(140deg, #372419, #211710 72%);
 }
 
 body {
@@ -23,7 +28,7 @@ body {
 .text-dim { color: var(--dawn-text-dim); }
 
 .dawn-panel {
-  background: linear-gradient(180deg, var(--dawn-panel-2), var(--dawn-panel));
+  background: var(--dawn-wood);
   border: 1px solid var(--dawn-line);
   border-radius: 10px;
 }

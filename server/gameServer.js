@@ -60,7 +60,7 @@ export function createGameServer ({ port = DEFAULT_PORT, roomName, password = ''
     cors: { origin: '*' },
     maxHttpBufferSize: 2e6 // campaign imports
   })
-  const room = new Room({ name: roomName })
+  const room = new Room({ name: roomName, mapPreset: 'worldAtlas' })
   const autosaver = savePath ? createAutosaver(savePath, () => room.snapshot(), { log }) : null
 
   let pending = false
@@ -108,8 +108,11 @@ export function createGameServer ({ port = DEFAULT_PORT, roomName, password = ''
           passwordFails.delete(addr)
         }
         if (typeof playerId !== 'string' || playerId.length < 8 || playerId.length > 64) throw new GameError('รหัสผู้เล่นไม่ถูกต้อง')
+        if (payload?.playerTest === true && (!room.state.gmId || room.isGm(playerId))) {
+          throw new GameError('ให้ GM เปิดโต๊ะก่อน แล้วเข้าร่วมด้วยตัวตนผู้เล่น')
+        }
         // validate before dropping the older connection (a kicked player must not knock anyone off)
-        room.join(playerId, name, { wantGm: Boolean(wantGm), trusted: isHostConnection(socket) })
+        room.join(playerId, name, { wantGm: payload?.playerTest !== true && Boolean(wantGm), trusted: isHostConnection(socket) })
         // one live socket per player: drop the older connection
         for (const other of io.sockets.sockets.values()) {
           if (other.id !== socket.id && other.data.playerId === playerId) other.disconnect(true)

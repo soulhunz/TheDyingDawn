@@ -1,7 +1,7 @@
 <template>
-  <div class="row items-center no-wrap q-px-sm q-py-xs tracker">
+  <div class="row items-center no-wrap q-py-xs tracker">
     <template v-if="combat.active">
-      <q-chip dense color="deep-orange-9" text-color="white" icon="mdi-sword-cross" class="q-mr-sm">รอบ {{ combat.round }}</q-chip>
+      <q-chip dense color="deep-orange-9" text-color="white" icon="dawn_blades" class="q-mr-sm">รอบ {{ combat.round }}</q-chip>
       <div class="row no-wrap q-gutter-x-xs scroll-x col">
         <q-chip
           v-for="o in combat.order" :key="o.tokenId" dense clickable
@@ -25,7 +25,9 @@
       <q-icon name="explore" class="q-mr-sm text-dim" />
       <span class="text-dim text-caption">โหมดสำรวจ</span>
       <q-space />
-      <q-btn v-if="isGm" dense unelevated color="deep-orange-9" icon="mdi-sword-cross" label="เริ่มการต่อสู้ (ทอย Initiative)" no-caps @click="$emit('act', 'combat:start')" />
+      <q-btn v-if="isGm" dense outline color="primary" icon="dawn_blades" label="เริ่มการต่อสู้" no-caps @click="$emit('act', 'combat:start')">
+        <q-tooltip>เริ่มการต่อสู้และทอย Initiative</q-tooltip>
+      </q-btn>
     </template>
   </div>
 </template>
@@ -46,6 +48,14 @@ const canAdvance = computed(() => props.isGm || props.tokens[props.combat.curren
 </script>
 
 <style scoped>
-.tracker { min-height: 44px; border-bottom: 1px solid var(--dawn-line); background: rgba(0, 0, 0, 0.25); }
-.scroll-x { overflow-x: auto; }
+.tracker {
+  min-height: 46px;
+  padding-inline: 14px;
+  border-bottom: 1px solid var(--dawn-line);
+  background: #1a1612;
+}
+.scroll-x { min-width: 0; overflow-x: auto; }
+@media (max-width: 600px) {
+  .tracker { padding-inline: 6px; }
+}
 </style>
