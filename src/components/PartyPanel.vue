@@ -21,6 +21,7 @@
             <q-menu auto-close>
               <q-list dense style="min-width: 160px">
                 <q-item clickable @click="$emit('edit', c)"><q-item-section avatar><q-icon name="edit" /></q-item-section><q-item-section>แก้ไข</q-item-section></q-item>
+                <q-item clickable @click="$emit('portrait', c)"><q-item-section avatar><q-icon name="person" /></q-item-section><q-item-section>เลือกรูปและร่างแปลงจากคลัง</q-item-section></q-item>
                 <q-item v-if="!onMap(c)" clickable @click="$emit('place', c)"><q-item-section avatar><q-icon name="place" /></q-item-section><q-item-section>วางบนแผนที่</q-item-section></q-item>
                 <q-item clickable class="text-negative" @click="$emit('remove', c)"><q-item-section avatar><q-icon name="delete" /></q-item-section><q-item-section>ลบตัวละคร</q-item-section></q-item>
               </q-list>
@@ -58,7 +59,7 @@ const props = defineProps({
   room: { type: Object, required: true },
   me: { type: String, required: true }
 })
-defineEmits(['edit', 'view', 'place', 'remove'])
+defineEmits(['edit', 'view', 'place', 'remove', 'portrait'])
 
 const data = useDataStore()
 

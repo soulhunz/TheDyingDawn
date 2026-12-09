@@ -2,7 +2,10 @@
   <q-card v-if="token" flat class="dawn-panel">
     <q-card-section class="q-pb-sm">
       <div class="row items-center no-wrap">
-        <q-avatar size="34px" :style="{ background: token.color }" text-color="white" class="q-mr-sm">{{ initialOf(token.name) }}</q-avatar>
+        <q-avatar size="34px" :square="Boolean(portrait)" :style="{ background: token.color }" text-color="white" class="q-mr-sm">
+          <img v-if="portrait" :src="portrait" alt="">
+          <span v-else>{{ initialOf(token.name) }}</span>
+        </q-avatar>
         <div class="col ellipsis">
           <div class="text-subtitle1 text-weight-bold ellipsis">{{ token.name }}</div>
           <div class="text-caption text-dim">
@@ -111,6 +114,7 @@
 import { ref, computed, watch } from 'vue'
 import { splitName } from '@/game/sheet.js'
 import { deriveCharacter, skillDamageDice, isHealingSkill, fmtMod, initialOf, TIER_COST } from '@/game/rules.js'
+import { characterPortrait } from '@/game/characterForms.js'
 
 const props = defineProps({
   token: { type: Object, default: null },
@@ -121,6 +125,7 @@ const props = defineProps({
   isGm: { type: Boolean, default: false }
 })
 const emit = defineEmits(['act', 'target'])
+const portrait = computed(() => characterPortrait(props.character))
 
 const KIND_TH = { pc: 'ผู้เล่น', npc: 'NPC', monster: 'มอนสเตอร์' }
 const KIND_COLOR = { combat: 'deep-orange-4', support: 'teal-4', passive: 'blue-grey-4', ultimate: 'purple-4' }

@@ -319,6 +319,64 @@ test('player view hides monster stats, GM notes and other players\' character no
   assert.equal(room.state.tokens[mid].atk, 5, 'room state itself is untouched')
 })
 
+test('character portraits are shared, kept on edit and restored from campaign saves', () => {
+  const room = setup()
+  const { id } = room.handle(P1, 'character:save', { character: hero() })
+  const portrait = 'data:image/jpeg;base64,/9j/4AAQ'
+  const fullPortrait = 'data:image/jpeg;base64,/9j/4AAW'
+  assert.throws(() => room.handle(P2, 'character:portrait', { id, portrait }), /ของตัวเอง/)
+  assert.throws(() => room.handle(P1, 'character:portrait', { id, portrait: 'https://example.com/image' }), /รูปโปรไฟล์/)
+  room.handle(P1, 'character:portrait', { id, portrait, fullPortrait })
+  room.handle(P1, 'character:save', { character: hero({ id }) })
+  assert.equal(room.viewFor(P2).characters[id].portrait, portrait)
+  assert.equal(room.viewFor(P2).characters[id].fullPortrait, fullPortrait)
+  const restored = new Room()
+  restored.importCampaign(room.exportCampaign())
+  assert.equal(restored.state.characters[id].portrait, portrait)
+  assert.equal(restored.state.characters[id].fullPortrait, fullPortrait)
+  room.handle(GM, 'character:portrait', { id, portrait: null })
+  assert.equal(room.viewFor(P2).characters[id].portrait, undefined)
+  assert.equal(room.viewFor(P2).characters[id].fullPortrait, undefined)
+})
+
+test('transformations are shared, preserve character stats and survive campaign restore', () => {
+  const room = setup()
+  const forms = [
+    {
+      id: 'form2', name: 'ร่างผลึก', race: 'ร่างผลึกมิติ', characterClass: 'นักเวท', level: 7,
+      stats: { ac: 17 }, abilities: { int: 19 }, equipment: 'ผลึกมิติ',
+      skills: [{ name: 'พลังผลึก', effect: 'ส่องแสง' }]
+    },
+    { id: 'form3', name: 'ร่างเงา', skills: [] }
+  ]
+  const portrait = 'data:image/jpeg;base64,/9j/4AAQ'
+  assert.throws(() => room.handle(P1, 'character:save', {
+    character: hero(), libraryProfile: { portrait: 'invalid', forms }
+  }), /รูปโปรไฟล์/)
+  assert.equal(Object.keys(room.state.characters).length, 0)
+  const { id } = room.handle(P1, 'character:save', {
+    character: hero(), libraryProfile: { portrait, forms }
+  })
+  assert.equal(room.viewFor(P2).characters[id].portrait, portrait)
+  const before = structuredClone(room.state.characters[id])
+  assert.throws(() => room.handle(P2, 'character:transform', { id, formId: 'form2' }), /ของตัวเอง/)
+  assert.throws(() => room.handle(P1, 'character:transform', { id, formId: 'unknown' }), /ไม่พบร่างแปลง/)
+  room.handle(P1, 'character:transform', { id, formId: 'form2' })
+  assert.deepEqual(room.state.characters[id], { ...before, activeFormId: 'form2' })
+  assert.equal(room.viewFor(P2).characters[id].activeFormId, 'form2')
+  assert.deepEqual(room.viewFor(P2).characters[id].forms[0], forms[0])
+  const restored = new Room()
+  restored.importCampaign(room.exportCampaign())
+  assert.equal(restored.state.characters[id].activeFormId, 'form2')
+  assert.deepEqual(restored.state.characters[id].forms[0], forms[0])
+  room.handle(P1, 'character:transform', { id, formId: null })
+  assert.deepEqual(room.state.characters[id], before)
+  room.handle(GM, 'character:transform', { id, formId: 'form3' })
+  room.handle(P1, 'character:portrait', { id, portrait: null, forms: [] })
+  assert.equal(room.state.characters[id].forms, undefined)
+  assert.equal(room.state.characters[id].activeFormId, undefined)
+})
+
 test('players cannot refill EP/HP, reset ultimates or raise stats via character:save', () => {
   const room = setup(() => 0.999)
   const { id } = room.handle(P1, 'character:save', { character: hero() })

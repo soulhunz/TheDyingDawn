@@ -1,12 +1,19 @@
 <template>
-  <q-dialog ref="dialogRef" maximized-on-mobile @hide="onDialogHide">
-    <q-card v-if="character" class="dawn-panel column no-wrap" style="width: 760px; max-width: 96vw; height: 86vh; max-height: 94vh">
+  <q-dialog ref="dialogRef" position="left" @hide="onDialogHide">
+    <q-card v-if="character" class="dawn-panel column no-wrap sheet-panel">
+      <div v-if="sheetBackground" class="sheet-background" aria-hidden="true">
+        <img :src="sheetBackground" alt="" draggable="false">
+      </div>
       <q-card-section class="row items-center no-wrap q-pb-sm">
-        <q-avatar size="48px" :style="{ background: character.color }" text-color="white" class="q-mr-md sheet-avatar">{{ initialOf(character.name) }}</q-avatar>
+        <q-avatar square size="48px" :style="{ background: character.color }" text-color="white" class="q-mr-md sheet-avatar">
+          <img v-if="portrait" :src="portrait" alt="">
+          <span v-else>{{ initialOf(character.name) }}</span>
+        </q-avatar>
         <div class="col ellipsis">
           <div class="text-h6 ellipsis">{{ character.name }}</div>
+          <div v-if="activeForm" class="text-primary ellipsis">{{ activeForm.name }}</div>
           <div class="text-caption text-dim ellipsis">
-            Lv{{ d.level }} · {{ raceName }}<span v-if="character.subrace"> ({{ character.subrace }})</span> · {{ sourceName }} · {{ ownerName }}
+            Lv{{ activeForm?.level ?? d.level }} · {{ activeForm?.race || raceName }}<span v-if="character.subrace && !activeForm?.race"> ({{ character.subrace }})</span> · {{ activeForm?.characterClass || sourceName }} · {{ ownerName }}
           </div>
         </div>
         <q-btn
@@ -19,16 +26,37 @@
         <q-btn flat round dense icon="close" @click="onDialogCancel" />
       </q-card-section>
 
+      <q-card-section v-if="character.forms?.length && mayTransform" class="q-pt-none">
+        <q-select :model-value="activeForm?.id ?? null" :options="formOptions" dense outlined emit-value map-options
+          :display-value="activeForm?.name ?? 'ร่างปกติ'"
+          label="ร่างปัจจุบัน" :disable="transforming" :loading="transforming" @update:model-value="transform" />
+      </q-card-section>
+
       <q-tabs v-model="tab" dense no-caps align="left" active-color="primary" indicator-color="primary" class="text-dim">
         <q-tab name="main" icon="shield" label="ภาพรวม" />
-        <q-tab name="skills" icon="auto_fix_high" :label="`สกิล (${character.skills.length})`" />
+        <q-tab name="skills" icon="auto_fix_high" :label="`สกิล (${activeForm?.skills.length ?? character.skills.length})`" />
         <q-tab name="items" icon="backpack" :label="`สัมภาระ (${character.inventory?.length ?? 0})`" />
         <q-tab name="notes" icon="history_edu" label="บันทึก" />
       </q-tabs>
       <div class="dawn-divider" />
 
-      <q-tab-panels v-model="tab" animated class="col bg-transparent">
+      <q-tab-panels v-model="tab" animated class="col bg-transparent sheet-details">
         <q-tab-panel name="main" class="q-gutter-y-md">
+          <section v-if="activeForm && (activeForm.role || formStats.length || formNotes.length)" class="dawn-panel q-pa-sm">
+            <h2 class="text-subtitle1 q-ma-none">ข้อมูลประจำร่าง</h2>
+            <p v-if="activeForm.role" class="q-mb-sm">{{ activeForm.role }}</p>
+            <dl v-if="formStats.length" class="row q-gutter-sm q-ma-none">
+              <div v-for="stat in formStats" :key="stat.label">
+                <dt class="text-caption text-dim">{{ stat.label }}</dt>
+                <dd class="q-ma-none text-weight-bold">{{ stat.value }}</dd>
+              </div>
+            </dl>
+            <div v-for="note in formNotes" :key="note.key" class="q-mt-sm">
+              <div class="text-caption text-dim">{{ note.label }}</div>
+              <div class="prewrap">{{ note.value }}</div>
+            </div>
+          </section>
+          <div v-if="activeForm" class="text-subtitle2">ค่าสถานะที่ใช้บนโต๊ะ</div>
           <div class="row q-col-gutter-sm text-center">
             <div v-for="s in vitals" :key="s.label" class="col-4 col-sm-2">
               <div
@@ -90,7 +118,19 @@
           <div v-if="canEdit" class="text-caption text-dim">{{ actionHint }}</div>
         </q-tab-panel>
 
-        <q-tab-panel name="skills">
+        <q-tab-panel v-if="activeForm" name="skills">
+          <div class="text-subtitle2 q-mb-sm">{{ activeForm.name }}</div>
+          <q-list v-if="activeForm.skills.length" bordered separator class="rounded-borders">
+            <q-item v-for="(skill, index) in activeForm.skills" :key="index">
+              <q-item-section>
+                <q-item-label>{{ skill.name }}</q-item-label>
+                <q-item-label caption class="prewrap">{{ skill.effect }}</q-item-label>
+              </q-item-section>
+            </q-item>
+          </q-list>
+          <div v-else class="text-caption text-dim">ร่างนี้ยังไม่มีสกิลประจำร่าง</div>
+        </q-tab-panel>
+        <q-tab-panel v-else name="skills">
           <div class="text-caption text-dim q-mb-sm">ใช้ได้ {{ character.skills.length }}/{{ d.maxSkills }} สกิล · EP {{ character.ep }}/{{ d.maxEp }} · {{ actionHint }}</div>
           <q-list v-if="character.skills.length" bordered separator class="rounded-borders">
             <q-item v-for="s in character.skills" :key="s.id">
@@ -145,6 +185,7 @@ import { useDataStore } from '@/stores/data.js'
 import { useSessionStore } from '@/stores/session.js'
 import { splitName } from '@/game/sheet.js'
 import { ABILITIES, TIER_COST, deriveCharacter, initialOf, mod, fmtMod } from '@/game/rules.js'
+import { activeCharacterForm, characterFullPortrait, characterPortrait, CHARACTER_CARD_STATS } from '@/game/characterForms.js'
 
 const props = defineProps({
   characterId: { type: String, required: true },
@@ -163,8 +204,26 @@ const KIND_TH = { combat: 'ต่อสู้', support: 'สนับสนุ�
 
 const tab = ref('main')
 const secret = ref(false)
+const transforming = ref(false)
 
 const character = computed(() => session.room?.characters[props.characterId] ?? null)
+const activeForm = computed(() => activeCharacterForm(character.value))
+const formStats = computed(() => [
+  ...CHARACTER_CARD_STATS.map(({ key, label }) => ({ label, value: activeForm.value?.stats?.[key] })),
+  ...ABILITIES.map(({ key, short }) => ({ label: short, value: activeForm.value?.abilities?.[key] }))
+].filter(stat => stat.value !== undefined))
+const formNotes = computed(() => [
+  { key: 'proficiencies', label: 'ความชำนาญและภาษา' },
+  { key: 'equipment', label: 'สัมภาระ' },
+  { key: 'background', label: 'ภูมิหลัง' }
+].map(note => ({ ...note, value: activeForm.value?.[note.key] })).filter(note => note.value))
+const portrait = computed(() => characterPortrait(character.value))
+const sheetBackground = computed(() => characterFullPortrait(character.value) ?? portrait.value)
+const mayTransform = computed(() => session.room?.isGm || character.value?.ownerId === session.room?.me)
+const formOptions = computed(() => [
+  { label: 'ร่างปกติ', value: null },
+  ...(character.value?.forms ?? []).map(form => ({ label: form.name, value: form.id }))
+])
 // the character was deleted (or the room closed) while the sheet was open
 watch(character, c => { if (!c) onDialogCancel() })
 
@@ -205,6 +264,16 @@ function check (ability) {
   run('check', { characterId: props.characterId, ability, secret: secret.value })
 }
 
+async function transform (formId) {
+  if (transforming.value) return
+  transforming.value = true
+  try {
+    await run('character:transform', { id: props.characterId, formId })
+  } finally {
+    transforming.value = false
+  }
+}
+
 function attack (skillId) {
   if (!token.value) return
   run('attack', { attackerId: token.value.id, targetId: props.getTargetId() ?? undefined, skillId: skillId ?? undefined })
@@ -212,6 +281,26 @@ function attack (skillId) {
 </script>
 
 <style scoped>
+.sheet-panel {
+  width: 760px;
+  max-width: 100vw;
+  height: 100dvh;
+  max-height: 100dvh;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+}
+.sheet-background { position: absolute; inset: 0; z-index: -1; pointer-events: none; }
+.sheet-background img { display: block; width: 100%; height: 100%; object-fit: contain; object-position: right center; }
+.sheet-background::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(90deg, rgb(24 16 11 / 91%), rgb(24 16 11 / 68%) 55%, rgb(24 16 11 / 52%)),
+    linear-gradient(180deg, rgb(24 16 11 / 58%), transparent 36%, rgb(24 16 11 / 24%));
+}
+.sheet-details { min-width: 0; min-height: 0; }
 .primary { border-color: var(--dawn-gold); }
 .stat { transition: transform 0.1s, border-color 0.1s; }
 .rollable { cursor: pointer; }

@@ -60,7 +60,16 @@
         @pointerdown.stop="onPointerDown($event, t)"
         @contextmenu.prevent="$emit('target', t.id)"
       >
-        <div class="token-face" :style="{ background: t.color }">
+        <template v-if="characters[t.characterId]">
+          <div class="token-face token-base" :style="{ background: t.color }" aria-hidden="true" />
+          <button type="button" class="token-profile" :style="{ '--token-color': t.color }"
+            :aria-label="`ดูข้อมูล ${t.name}`" @pointerdown.left.stop
+            @click.stop="emit('view-character', characters[t.characterId])">
+            <img v-if="characterPortrait(characters[t.characterId])" :src="characterPortrait(characters[t.characterId])" alt="" draggable="false">
+            <span v-else>{{ initials(t.name) }}</span>
+          </button>
+        </template>
+        <div v-else class="token-face" :style="{ background: t.color }">
           <span>{{ initials(t.name) }}</span>
         </div>
         <div class="hp-bar"><div :style="{ width: `${Math.round((t.hp / t.maxHp) * 100)}%`, background: hpColor(t) }" /></div>
@@ -146,6 +155,7 @@
 <script setup>
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { MAP_THEMES, initialOf } from '@/game/rules.js'
+import { characterPortrait } from '@/game/characterForms.js'
 import { TERRAIN, mapArtworkSize, mapGridLimits } from '@/game/terrain.js'
 import northernRealm from '@/assets/maps/northern-fortress.webp'
 import southernExpanse from '@/assets/maps/southern-expanse.webp'
@@ -158,6 +168,7 @@ const props = defineProps({
   map: { type: Object, required: true },
   toolRail: { type: Object, default: null },
   tokens: { type: Array, required: true },
+  characters: { type: Object, default: () => ({}) },
   selectedId: { type: String, default: null },
   targetId: { type: String, default: null },
   currentId: { type: String, default: null },
@@ -171,7 +182,7 @@ const props = defineProps({
   // blob URL of a GM-uploaded map image (map.artwork === 'custom')
   customArtworkUrl: { type: String, default: null }
 })
-const emit = defineEmits(['select', 'target', 'move', 'clear', 'fog', 'terrain', 'play-area', 'wall', 'wall-remove', 'door', 'door-lock'])
+const emit = defineEmits(['select', 'target', 'view-character', 'move', 'clear', 'fog', 'terrain', 'play-area', 'wall', 'wall-remove', 'door', 'door-lock'])
 
 const TERRAIN_PIXELS = 12
 const MIN_CELL = 0.5
@@ -817,7 +828,7 @@ onBeforeUnmount(() => {
   z-index: 1;
   &.mine { cursor: grab; }
   &.dragging { transition: none; cursor: grabbing; z-index: 5; opacity: 0.85; }
-  &.down .token-face { filter: grayscale(1) brightness(0.5); }
+  &.down .token-face, &.down .token-profile { filter: grayscale(1) brightness(0.5); }
   &.hidden { opacity: 0.55; }
   &.selected .token-face { box-shadow: 0 0 0 3px #f6c46a, 0 0 14px #f6c46a; }
   &.target .token-face { box-shadow: 0 0 0 3px #ff5252, 0 0 16px #ff5252; }
@@ -845,6 +856,36 @@ onBeforeUnmount(() => {
   text-shadow: 0 1px 2px #000;
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.6);
 }
+.token-base {
+  position: absolute;
+  left: 6%;
+  right: 6%;
+  bottom: 2px;
+  width: auto;
+  height: 36%;
+  box-shadow: inset 0 -3px #0006, 0 2px 4px #0009;
+}
+.token-profile {
+  position: absolute;
+  top: 2%;
+  left: 50%;
+  width: 70%;
+  aspect-ratio: 1;
+  transform: translateX(-50%);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  padding: 0;
+  border: 1px solid var(--token-color);
+  border-radius: 3px;
+  background: #23180f;
+  color: #fff;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 2px 4px #000a;
+}
+.token-profile img { width: 100%; height: 100%; display: block; object-fit: cover; }
 .hp-bar {
   position: absolute;
   left: 15%;

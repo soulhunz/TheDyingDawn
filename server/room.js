@@ -2,7 +2,7 @@
 // Pure logic (no networking) so it can be unit-tested and reused by any transport.
 import { roll, naturalD20, isValidDice, diceFaces } from '../src/game/dice.js'
 import {
-  sanitizeCharacter, deriveCharacter, skillDamageDice, isHealingSkill, playerCharacterError,
+  sanitizeCharacter, deriveCharacter, skillDamageDice, isHealingSkill, playerCharacterError, validCharacterPortrait, sanitizeCharacterForms,
   MAP_THEMES, TIER_COST, MAX_TOKEN_SIZE, ABILITIES, levelFromXp, clampInt, fmtMod, mod
 } from '../src/game/rules.js'
 import { decodeFog, encodeFog, fillFog, getCell, resizeFog, isAreaRevealed } from '../src/game/fog.js'
@@ -24,6 +24,19 @@ const MAX_CHARACTERS = 40
 const PLAYER_LOCKED_FIELDS = ['level', 'xp', 'hp', 'ep', 'ultimateUsed', 'abilities', 'armor', 'raceId', 'source']
 
 const emptyCombat = () => ({ active: false, round: 0, turn: 0, order: [], moveUsed: 0 })
+
+function setCharacterPortraits (character, portrait, fullPortrait) {
+  if (portrait !== null && !validCharacterPortrait(portrait)) fail('รูปโปรไฟล์ไม่ถูกต้องหรือมีขนาดใหญ่เกินไป')
+  if (fullPortrait != null && !validCharacterPortrait(fullPortrait, true)) fail('รูปตัวละครไม่ถูกต้องหรือมีขนาดใหญ่เกินไป')
+  if (portrait === null) {
+    delete character.portrait
+    delete character.fullPortrait
+    return
+  }
+  if (fullPortrait) character.fullPortrait = fullPortrait
+  else if (fullPortrait === null || character.portrait !== portrait) delete character.fullPortrait
+  character.portrait = portrait
+}
 
 export function createInitialState (name = 'โต๊ะแห่งรุ่งอรุณ') {
   return {
@@ -534,22 +547,35 @@ const ACTIONS = {
     })
   },
 
-  'character:save' (pid, { character }) {
+  'character:save' (pid, { character, libraryProfile }) {
     const gm = this.isGm(pid)
     const incoming = sanitizeCharacter(character)
     const existing = incoming.id ? this.state.characters[incoming.id] : null
     if (existing) {
       if (!gm && existing.ownerId !== pid) fail('แก้ไขได้เฉพาะตัวละครของตัวเอง')
       incoming.ownerId = gm ? (incoming.ownerId ?? existing.ownerId) : existing.ownerId
+      incoming.portrait = existing.portrait
+      incoming.fullPortrait = existing.fullPortrait
+      incoming.forms = existing.forms
+      incoming.activeFormId = existing.activeFormId
       // players can't grant themselves progress, resources or better stats; only the GM changes those
       if (!gm) for (const k of PLAYER_LOCKED_FIELDS) incoming[k] = structuredClone(existing[k])
     } else {
+      delete incoming.portrait
+      delete incoming.fullPortrait
+      delete incoming.forms
+      delete incoming.activeFormId
       if (Object.keys(this.state.characters).length >= MAX_CHARACTERS) fail('ตัวละครเต็มแล้ว')
       incoming.id = uid('c')
       incoming.ownerId = gm ? (incoming.ownerId ?? pid) : pid
       if (!gm) Object.assign(incoming, { level: 1, xp: 0, hp: null, ep: null, ultimateUsed: false })
     }
     const fixed = sanitizeCharacter(incoming)
+    if (!existing && libraryProfile) {
+      setCharacterPortraits(fixed, libraryProfile.portrait ?? null, libraryProfile.fullPortrait)
+      const forms = sanitizeCharacterForms(libraryProfile.forms)
+      if (forms.length) fixed.forms = forms
+    }
     if (!gm) {
       const checkSkills = !existing || JSON.stringify(fixed.skills) !== JSON.stringify(existing.skills)
       const err = playerCharacterError(fixed, { isNew: !existing, checkSkills })
@@ -571,6 +597,32 @@ const ACTIONS = {
     delete this.state.characters[id]
     for (const [tid, t] of Object.entries(this.state.tokens)) if (t.characterId === id) delete this.state.tokens[tid]
     this.pruneCombat()
+  },
+
+  'character:portrait' (pid, { id, portrait, fullPortrait, forms }) {
+    const character = Object.hasOwn(this.state.characters, id) && this.state.characters[id]
+    if (!character) fail('ไม่พบตัวละคร')
+    if (!this.isGm(pid) && character.ownerId !== pid) fail('แก้ไขได้เฉพาะตัวละครของตัวเอง')
+    setCharacterPortraits(character, portrait, fullPortrait)
+    if (forms !== undefined) {
+      const nextForms = sanitizeCharacterForms(forms)
+      if (nextForms.length) character.forms = nextForms
+      else delete character.forms
+      if (!nextForms.some(form => form.id === character.activeFormId)) delete character.activeFormId
+    }
+    return { id }
+  },
+
+  'character:transform' (pid, { id, formId }) {
+    const character = Object.hasOwn(this.state.characters, id) && this.state.characters[id]
+    if (!character) fail('ไม่พบตัวละคร')
+    if (!this.isGm(pid) && character.ownerId !== pid) fail('แก้ไขได้เฉพาะตัวละครของตัวเอง')
+    if (formId === null) delete character.activeFormId
+    else {
+      if (!character.forms?.some(form => form.id === formId)) fail('ไม่พบร่างแปลง')
+      character.activeFormId = formId
+    }
+    return { id, formId }
   },
 
   /** Weapon attack or skill use. Resolves the roll on the server. */

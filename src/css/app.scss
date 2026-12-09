@@ -33,6 +33,7 @@ body {
   background:
     linear-gradient(180deg, rgb(15 12 10 / 80%), rgb(15 12 10 / 28%) 58%, rgb(15 12 10 / 68%)),
     #100d0b url('./dawn-archipelago.png') center / cover no-repeat;
+  background-attachment: fixed;
 }
 
 .dawn-panel {

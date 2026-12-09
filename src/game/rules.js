@@ -1,5 +1,6 @@
 // Game rules: a light D&D-style ruleset mapped onto the Novel Master sheet
 // (Races, Power_System sources, Skills tiers, Monster ranks).
+import { CHARACTER_CARD_STATS, MAX_CHARACTER_FORMS, MAX_FORM_SKILLS } from './characterForms.js'
 
 export const ABILITIES = [
   { key: 'str', th: 'พละกำลัง', short: 'STR' },
@@ -304,6 +305,48 @@ export function characterFromNovel (row, allSkills) {
   return c
 }
 
+export function validCharacterPortrait (value, full = false) {
+  return typeof value === 'string' && value.length <= (full ? 32_000 : 12_000) &&
+    /^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(value)
+}
+
+export function sanitizeCharacterForms (input) {
+  if (!Array.isArray(input)) return []
+  const forms = []
+  for (const form of input.slice(0, MAX_CHARACTER_FORMS)) {
+    const name = typeof form?.name === 'string' ? form.name.trim().slice(0, 60) : ''
+    if (!name || typeof form.id !== 'string' || !/^[a-z0-9_-]{1,40}$/i.test(form.id) ||
+        forms.some(existing => existing.id === form.id)) continue
+    const skills = Array.isArray(form.skills) ? form.skills.slice(0, MAX_FORM_SKILLS)
+      .filter(skill => typeof skill?.name === 'string' && skill.name.trim())
+      .map(skill => ({
+        name: skill.name.trim().slice(0, 60),
+        effect: typeof skill.effect === 'string' ? skill.effect.trim().slice(0, 600) : ''
+      })) : []
+    const profile = { id: form.id, name, skills }
+    for (const [key, max] of Object.entries({
+      race: 60, characterClass: 80, role: 80, proficiencies: 1200, equipment: 1200, background: 2000
+    })) {
+      if (typeof form[key] === 'string' && form[key].trim()) profile[key] = form[key].trim().slice(0, max)
+    }
+    if (Number.isInteger(form.level) && form.level >= 1 && form.level <= MAX_LEVEL) profile.level = form.level
+    const stats = sanitizeFormNumbers(form.stats, CHARACTER_CARD_STATS, -99999, 99999)
+    const abilities = sanitizeFormNumbers(form.abilities, ABILITIES, 1, 30)
+    if (Object.keys(stats).length) profile.stats = stats
+    if (Object.keys(abilities).length) profile.abilities = abilities
+    if (validCharacterPortrait(form.portrait)) profile.portrait = form.portrait
+    if (profile.portrait && validCharacterPortrait(form.fullPortrait, true)) profile.fullPortrait = form.fullPortrait
+    forms.push(profile)
+  }
+  return forms
+}
+
+function sanitizeFormNumbers (values, fields, min, max) {
+  return Object.fromEntries(fields
+    .map(({ key }) => [key, values?.[key]])
+    .filter(([, value]) => Number.isInteger(value) && value >= min && value <= max))
+}
+
 /** Sanitize a character coming from a client. Returns a clean object (no derived fields). */
 export function sanitizeCharacter (input) {
   const base = newCharacter()
@@ -332,6 +375,13 @@ export function sanitizeCharacter (input) {
     color: /^#[0-9a-f]{6}$/i.test(c.color) ? c.color : '#c8892b'
   }
   const d = deriveCharacter(out)
+  if (validCharacterPortrait(c.portrait)) out.portrait = c.portrait
+  if (out.portrait && validCharacterPortrait(c.fullPortrait, true)) out.fullPortrait = c.fullPortrait
+  const forms = sanitizeCharacterForms(c.forms)
+  if (forms.length) {
+    out.forms = forms
+    if (forms.some(form => form.id === c.activeFormId)) out.activeFormId = c.activeFormId
+  }
   out.hp = out.hp == null ? d.maxHp : Math.min(out.hp, d.maxHp)
   out.ep = out.ep == null ? d.maxEp : Math.min(out.ep, d.maxEp)
   return out

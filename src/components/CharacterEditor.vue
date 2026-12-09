@@ -13,6 +13,11 @@
         <div class="row q-col-gutter-lg">
           <!-- left: identity -->
           <div class="col-12 col-md-6 q-gutter-y-md">
+            <q-select v-if="!c.id" v-model="libraryPick" :options="libraryOptions" outlined dense dark
+              emit-value map-options clearable label="เลือกจากตัวละครของฉัน" @update:model-value="applyLibraryCard">
+              <template #prepend><q-icon name="person_search" /></template>
+              <template #no-option><q-item><q-item-section>{{ libraryEmptyText }}</q-item-section></q-item></template>
+            </q-select>
             <q-select
               v-if="!c.id" v-model="novelPick" :options="novelOptions" outlined dense dark emit-value map-options clearable
               label="เริ่มจากตัวละครในนิยาย (ไม่บังคับ)" @update:model-value="applyNovel"
@@ -175,7 +180,9 @@ import {
 
 const props = defineProps({
   character: { type: Object, default: null },
-  isGm: { type: Boolean, default: false }
+  isGm: { type: Boolean, default: false },
+  libraryCards: { type: Array, default: () => [] },
+  libraryEmptyText: { type: String, default: 'ยังไม่มีตัวละครในคลัง' }
 })
 defineEmits([...useDialogPluginComponent.emits])
 const { dialogRef, onDialogHide, onDialogOK, onDialogCancel } = useDialogPluginComponent()
@@ -185,6 +192,8 @@ const clone = v => JSON.parse(JSON.stringify(v))
 const c = reactive(clone(props.character ? { ...newCharacter(), ...props.character } : newCharacter()))
 c.inventory ??= []
 const novelPick = ref(null)
+const libraryPick = ref(null)
+const libraryOptions = computed(() => props.libraryCards.map(card => ({ label: card.name, value: card.id })))
 const showAllSources = ref(false)
 
 const KIND_COLOR = { combat: 'deep-orange-8', support: 'teal-8', passive: 'blue-grey-7', ultimate: 'purple-8' }
@@ -247,8 +256,39 @@ function standardArray () {
 function applyNovel (id) {
   const row = data.characterById[id]
   if (!row) return
+  libraryPick.value = null
   const pre = characterFromNovel(row, data.skills)
   Object.assign(c, { ...pre, id: c.id, ownerId: c.ownerId, color: c.color, notes: `${row.trait}\n${row.backstory}`.trim() })
+}
+
+function applyLibraryCard (id) {
+  const card = props.libraryCards.find(item => item.id === id)
+  if (!card) return
+  novelPick.value = null
+  const pre = newCharacter()
+  const raceName = card.race?.trim().toLowerCase()
+  const race = raceName && data.races.find(row => {
+    const { th, en } = splitName(row.name)
+    return [row.id, th, en].some(value => value?.toLowerCase() === raceName)
+  })
+  pre.name = card.name.slice(0, 40)
+  if (race) pre.raceId = race.id
+  else if (card.race) pre.subrace = card.race.slice(0, 60)
+  const [min, max] = props.isGm ? [1, 30] : PLAYER_ABILITY_RANGE
+  for (const { key } of ABILITIES) {
+    const value = card.abilities?.[key]
+    if (Number.isInteger(value) && value >= min && value <= max) pre.abilities[key] = value
+  }
+  if (props.isGm && Number.isInteger(card.level) && card.level >= 1 && card.level <= 20) pre.level = card.level
+  pre.notes = [
+    card.characterClass && `คลาส ${card.characterClass}`,
+    card.role && `บทบาท ${card.role}`,
+    card.background,
+    card.proficiencies && `ความชำนาญและภาษา\n${card.proficiencies}`,
+    card.equipment && `สัมภาระ\n${card.equipment}`,
+    ...(card.skills ?? []).map(skill => [skill.name, skill.effect].filter(Boolean).join(' — '))
+  ].filter(Boolean).join('\n\n').slice(0, 2000)
+  Object.assign(c, { ...pre, color: c.color })
 }
 
 let itemSeq = 0
@@ -261,7 +301,7 @@ function save () {
   out.inventory = out.inventory.filter(it => it.name.trim())
   out.hp = props.character ? Math.min(props.character.hp ?? derived.value.maxHp, derived.value.maxHp) : null
   out.ep = props.character ? Math.min(props.character.ep ?? derived.value.maxEp, derived.value.maxEp) : null
-  onDialogOK(out)
+  onDialogOK({ character: out, libraryId: libraryPick.value })
 }
 </script>
 

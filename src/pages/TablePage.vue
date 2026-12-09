@@ -46,7 +46,8 @@
           </q-tabs>
           <q-scroll-area class="col table-tools-scroll">
             <div class="q-pa-md">
-              <PartyPanel v-if="mapReady && leftTab === 'party'" :room="room" :me="room.me" @edit="openEditor" @view="openSheet" @place="place" @remove="removeCharacter" />
+              <PartyPanel v-if="mapReady && leftTab === 'party'" :room="room" :me="room.me"
+                @edit="openEditor" @view="openSheet" @place="place" @remove="removeCharacter" @portrait="choosePortrait" />
               <TokenActions
                 v-else-if="mapReady && leftTab === 'token'"
                 :token="selectedToken" :character="selectedCharacter" :tokens="session.tokensList" :target-id="targetId"
@@ -96,6 +97,8 @@
               <BattleMap
                 ref="battleMap"
                 :tool-rail="toolRail"
+                :characters="room.characters"
+                @view-character="openSheet"
                 :map="room.map" :tokens="session.tokensList" :selected-id="selectedId" :target-id="targetId"
                 :current-id="room.combat.currentTokenId" :can-move="canControl" :fog="room.fog" :is-gm="room.isGm"
                 :walls="room.walls ?? []" :vision="room.vision ?? ''" :lighting="room.settings.lighting ?? { enabled: false }"
@@ -134,6 +137,8 @@ import { useRouter } from 'vue-router'
 import { useQuasar, exportFile } from 'quasar'
 import { useSessionStore } from '@/stores/session.js'
 import { useDataStore } from '@/stores/data.js'
+import { listCharacters } from '@/game/characterLibrary.js'
+import { createRoomPortraits } from '@/game/tokenPortrait.js'
 import { splitName } from '@/game/sheet.js'
 import { mapArtworkSize } from '@/game/terrain.js'
 import PartyPanel from '@/components/PartyPanel.vue'
@@ -248,14 +253,43 @@ function setTarget (id) {
   targetId.value = targetId.value === id ? null : id
 }
 
-function openEditor (character) {
+async function openEditor (character) {
+  const roomAtOpen = room.value?.me
+  let libraryCards = []
+  let libraryEmptyText = 'ยังไม่มีตัวละครในคลัง'
+  if (!character) {
+    try {
+      libraryCards = (await listCharacters()).sort((a, b) => a.name.localeCompare(b.name, 'th'))
+    } catch {
+      libraryEmptyText = 'เปิดคลังตัวละครไม่ได้'
+    }
+  }
+  if (!room.value || room.value.me !== roomAtOpen) return
   $q.dialog({
     component: CharacterEditor,
-    componentProps: { character, isGm: room.value.isGm }
-  }).onOk(async c => {
-    const res = await act('character:save', { character: c })
-    if (res?.id) $q.notify({ type: 'positive', message: `บันทึก ${c.name} แล้ว` })
+    componentProps: { character, isGm: room.value.isGm, libraryCards, libraryEmptyText }
+  }).onOk(async ({ character: edited, libraryId }) => {
+    try {
+      const card = libraryCards.find(item => item.id === libraryId)
+      const libraryProfile = card ? await prepareLibraryProfile(card) : undefined
+      const res = await act('character:save', { character: edited, libraryProfile })
+      if (res?.id) $q.notify({ type: 'positive', message: `บันทึก ${edited.name} แล้ว` })
+    } catch {
+      $q.notify({ type: 'negative', message: 'เตรียมรูปหรือร่างแปลงจากคลังไม่ได้' })
+    }
   })
+}
+
+async function prepareLibraryProfile (card) {
+  const portraits = await createRoomPortraits(card)
+  const forms = await Promise.all((card.forms ?? []).map(async ({
+    id, name, race, characterClass, role, level, stats, abilities, proficiencies, equipment, background, skills,
+    portrait: formPortrait, portraitMode, crop
+  }) => ({
+    id, name, race, characterClass, role, level, stats, abilities, proficiencies, equipment, background, skills,
+    ...await createRoomPortraits({ portrait: formPortrait, portraitMode, crop })
+  })))
+  return { ...portraits, forms }
 }
 
 function openSheet (character) {
@@ -267,6 +301,39 @@ function openSheet (character) {
     const latest = room.value?.characters[character.id]
     if (latest) openEditor(latest)
   })
+}
+
+async function choosePortrait (character) {
+  try {
+    const cards = (await listCharacters()).filter(card => card.portrait || card.forms?.length)
+    if (!cards.length && !character.portrait && !character.forms?.length) {
+      $q.notify({ type: 'info', message: 'ยังไม่มีการ์ดที่มีรูปหรือร่างแปลงในคลังตัวละคร' })
+      return
+    }
+    const items = cards.map(card => ({ label: card.name, value: card.id }))
+    if (character.portrait) items.push({ label: 'เอารูปออกจากโทเคน', value: '' })
+    if (character.forms?.length) items.push({ label: 'เอาร่างแปลงออกจากโต๊ะ', value: 'remove-forms' })
+    $q.dialog({
+      title: 'เลือกรูปและร่างแปลงจากคลังตัวละคร',
+      options: { type: 'radio', model: items[0].value, items },
+      cancel: true
+    }).onOk(async id => {
+      try {
+        const card = cards.find(item => item.id === id)
+        if (id === 'remove-forms') {
+          await act('character:portrait', { id: character.id, portrait: character.portrait ?? null, forms: [] })
+          return
+        }
+        const profile = card ? await prepareLibraryProfile(card) : { portrait: null }
+        const result = await act('character:portrait', { id: character.id, ...profile })
+        if (result?.id && profile.forms?.length) $q.notify({ type: 'positive', message: `เพิ่มร่างแปลง ${profile.forms.length} ร่างแล้ว` })
+      } catch {
+        $q.notify({ type: 'negative', message: 'เตรียมรูปโปรไฟล์ไม่ได้' })
+      }
+    })
+  } catch {
+    $q.notify({ type: 'negative', message: 'เปิดคลังตัวละครไม่ได้' })
+  }
 }
 
 async function place (c) {
