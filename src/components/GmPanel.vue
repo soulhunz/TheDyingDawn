@@ -89,13 +89,10 @@
             />
 
             <div class="dawn-divider" />
-            <q-toggle
-              :model-value="room.settings?.enforceTurnMove ?? false" dense label="ระหว่างต่อสู้ ผู้เล่นเดินได้เฉพาะเทิร์นตัวเองและไม่เกินความเร็ว"
-              checked-icon="lock" unchecked-icon="lock_open"
-              @update:model-value="$emit('act', 'settings:set', { enforceTurnMove: $event })"
-            />
+            <div class="text-caption text-dim">ใช้แปรงภูมิประเทศ → ช่องห้ามเดิน เพื่อปิดช่อง เช่น แม่น้ำ แล้วเว้นช่องสะพานให้เดินข้ามได้</div>
+            <div class="text-caption text-dim">ระบายพื้นที่เดินยากเพื่อใช้ระยะ 2 ช่องต่อก้าว หรือระบายที่กำบังเพื่อให้เป้าหมายหลังที่กำบังได้ +2 AC</div>
             <q-input
-              v-if="room.settings?.enforceTurnMove" v-model.number="npcSpeed" dense outlined dark type="number" min="1" max="30"
+              v-model.number="npcSpeed" dense outlined dark type="number" min="1" max="30"
               label="ความเร็วของโทเคนที่ไม่มีตัวละคร (ช่อง/เทิร์น)" @change="$emit('act', 'settings:set', { speed: npcSpeed })"
             />
           </div>
@@ -110,6 +107,34 @@
         <q-input v-model="scene.title" dense outlined dark label="ชื่อฉาก" maxlength="80" />
         <q-input v-model="scene.text" type="textarea" autogrow dense outlined dark label="บรรยายฉาก" maxlength="3000" />
         <q-btn unelevated color="purple-8" icon="campaign" label="ประกาศฉาก" no-caps class="full-width" @click="$emit('act', 'scene:set', { ...scene, theme: mapTheme })" />
+        <q-separator />
+        <div class="text-subtitle2">เป้าหมายฉาก</div>
+        <q-input v-model="objective.title" dense outlined dark label="สิ่งที่ผู้เล่นต้องทำ" maxlength="120" />
+        <q-input v-model.number="objective.total" dense outlined dark type="number" min="1" max="999" label="จำนวนที่ต้องทำ" />
+        <q-btn outline color="primary" label="บันทึกเป้าหมาย" no-caps class="full-width"
+          :disable="!objective.title.trim() || !Number.isInteger(objective.total) || objective.total < 1 || objective.total > 999"
+          @click="$emit('act', 'scene:objective:set', { ...objective })" />
+        <div v-if="activeObjective" class="row items-center justify-between no-wrap">
+          <q-btn flat dense icon="remove" aria-label="ลดความคืบหน้า" :disable="activeObjective.progress === 0"
+            @click="$emit('act', 'scene:objective:step', { delta: -1 })" />
+          <span class="text-weight-medium">{{ activeObjective.progress }} / {{ activeObjective.total }}</span>
+          <q-btn flat dense icon="add" aria-label="เพิ่มความคืบหน้า" :disable="activeObjective.progress === activeObjective.total"
+            @click="$emit('act', 'scene:objective:step', { delta: 1 })" />
+          <q-btn flat dense no-caps label="ล้างเป้าหมาย" @click="$emit('act', 'scene:objective:set', { title: '' })" />
+        </div>
+        <q-separator />
+        <div class="text-subtitle2">จุดโต้ตอบบนแผนที่</div>
+        <q-input v-model="pointTitle" dense outlined dark label="ชื่อจุดโต้ตอบ" placeholder="เช่น ช่วยชาวบ้าน" maxlength="80" />
+        <q-select v-if="doorOptions.length" v-model="pointDoor" :options="doorOptions" emit-value map-options clearable
+          dense outlined dark label="เชื่อมกับประตู (ไม่บังคับ)" />
+        <q-btn outline color="primary" label="เลือกช่องวางจุด" no-caps class="full-width"
+          :disable="room.map.ready === false || !pointTitle.trim()" @click="emit('place-point', { title: pointTitle, doorId: pointDoor })" />
+        <div v-for="point in room.scene.points" :key="point.id" class="row items-center no-wrap">
+          <span class="col">{{ point.title }}<span v-if="point.done" class="text-positive"> · สำเร็จ</span></span>
+          <q-btn flat dense round icon="close" :aria-label="`เอาจุด ${point.title} ออกจากแผนที่`"
+            @click="emit('act', 'scene:point:remove', { id: point.id })" />
+        </div>
+        <q-separator />
         <q-input v-model="narration" dense outlined dark label="บรรยายสั้น (Enter เพื่อส่ง)" maxlength="2000" @keyup.enter="narrate" />
         <q-btn flat dense no-caps icon="lightbulb" label="สุ่มไอเดียจากความขัดแย้งของดินแดน" class="full-width" @click="suggest" />
       </div>
@@ -269,7 +294,7 @@ import { isValidDice } from '@/game/dice.js'
 import OnlineLinkCard from '@/components/OnlineLinkCard.vue'
 
 const props = defineProps({ room: { type: Object, required: true } })
-const emit = defineEmits(['act', 'choose-play-area', 'export', 'import'])
+const emit = defineEmits(['act', 'choose-play-area', 'place-point', 'export', 'import'])
 const $q = useQuasar()
 const data = useDataStore()
 const session = useSessionStore()
@@ -306,6 +331,16 @@ const narration = ref('')
 const xpAmount = ref(100)
 const fileRef = ref(null)
 const scene = reactive({ title: props.room.scene.title, text: props.room.scene.text, islandId: props.room.scene.islandId })
+const activeObjective = computed(() => props.room.scene.objective)
+const pointTitle = ref('')
+const pointDoor = ref(null)
+const doorOptions = computed(() => props.room.walls.filter(w => w.door).map(w => ({
+  label: `ประตู (${w.x1}, ${w.y1}) – (${w.x2}, ${w.y2})`, value: w.id
+})))
+const objective = reactive({ title: '', total: 1 })
+watch([() => activeObjective.value?.title, () => activeObjective.value?.total], ([title, total]) => {
+  Object.assign(objective, { title: title ?? '', total: total ?? 1 })
+}, { immediate: true })
 const mapTheme = ref(props.room.map.theme)
 const mapSize = reactive({ cols: props.room.map.cols, rows: props.room.map.rows })
 const mapLimits = computed(() => mapGridLimits({ ...props.room.map, areaLocked: Boolean(props.room.map.artwork) }))

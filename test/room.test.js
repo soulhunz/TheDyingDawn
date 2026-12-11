@@ -4,6 +4,7 @@ import { Room } from '../server/room.js'
 import { createGameServer } from '../server/gameServer.js'
 import { io as connect } from 'socket.io-client'
 import { getCell } from '../src/game/fog.js'
+import { attackCoverBonus, cellKey, reachableCells, routeTo, walkRules, walkStepCost } from '../src/game/tactics.js'
 
 const GM = 'gm-player-0001'
 const P1 = 'player-one-0001'
@@ -24,6 +25,66 @@ const hero = (over = {}) => ({
     { id: 'DIV-X', name: 'มนต์สมาน', category: 'Support / Utility', source: 'SRC-DIV', tier: 'Tier 1', effect: 'รักษาบาดแผล' }
   ],
   ...over
+})
+
+test('scene objectives are public, GM controlled and preserved in saves', () => {
+  const room = setup()
+  const goal = { title: 'พาชาวบ้านข้ามสะพาน', total: 2 }
+  const step = (pid, delta) => room.handle(pid, 'scene:objective:step', { delta })
+  assert.throws(() => room.handle(P1, 'scene:objective:set', goal), /GM/)
+  room.handle(GM, 'scene:objective:set', goal)
+  assert.throws(() => step(P1, 1), /GM/)
+  step(GM, -1)
+  assert.equal(room.viewFor(P1).scene.objective.progress, 0)
+  for (let i = 0; i < 3; i++) step(GM, 1)
+  assert.deepEqual(room.viewFor(P1).scene.objective, { ...goal, progress: 2 })
+  const restored = setup()
+  restored.importCampaign(room.exportCampaign())
+  assert.deepEqual(restored.viewFor(P1).scene.objective, { ...goal, progress: 2 })
+  room.handle(GM, 'scene:objective:set', { title: '' })
+  assert.equal(room.viewFor(P1).scene.objective, null)
+})
+
+test('a scene interaction opens its linked door and spends one action for one objective step', () => {
+  const room = setup()
+  room.handle(GM, 'map:set', { ready: true })
+  const { id } = room.handle(P1, 'character:save', { character: hero() })
+  const pc = room.handle(P1, 'token:spawnPc', { characterId: id, x: 1, y: 1 })
+  const { ids: [doorId] } = room.handle(GM, 'wall:add', { x1: 2, y1: 1, x2: 2, y2: 2, door: true })
+  const draft = { title: 'เปิดประตู', x: 1, y: 1, doorId }
+  assert.throws(() => room.handle(P1, 'scene:point:add', draft), /GM/)
+  const point = room.handle(GM, 'scene:point:add', draft)
+  const far = room.handle(GM, 'scene:point:add', { title: 'ช่วยชาวบ้าน', x: 5, y: 5 })
+  const use = (pid, target = point) => room.handle(pid, 'scene:point:use', { id: target.id, tokenId: pc.id })
+  room.handle(GM, 'scene:objective:set', { title: 'ช่วยหมู่บ้าน', total: 2 })
+  assert.throws(() => use(P1), /เทิร์น/)
+  room.handle(GM, 'combat:start')
+  assert.throws(() => use(P2), /โต้ตอบไม่ได้/)
+  assert.throws(() => use(P1, far), /ระยะ/)
+  assert.equal(room.state.combat.actionUsed, false)
+  assert.throws(() => room.handle(P1, 'door:toggle', { id: doorId }), /จุดโต้ตอบฉาก/)
+  use(P1)
+  assert.equal(room.state.combat.actionUsed, true)
+  assert.equal(room.state.walls[0].open, true)
+  assert.equal(room.viewFor(P2).scene.objective.progress, 1)
+  assert.throws(() => use(P1), /ใช้ Action/)
+  room.handle(GM, 'combat:next')
+  assert.throws(() => use(P1), /ใช้ไม่ได้แล้ว/)
+  const restored = setup()
+  restored.importCampaign(room.exportCampaign())
+  assert.equal(restored.viewFor(P2).scene.points[0].done, true)
+})
+
+test('declaring a scene publishes a new announcement on each press', () => {
+  const room = setup()
+  const scene = { title: 'ป้อมหิมะ', text: 'ประตูปิดอยู่' }
+  assert.throws(() => room.handle(P1, 'scene:set', scene), /GM/)
+  room.handle(GM, 'scene:set', scene)
+  const announcement = room.viewFor(P1).scene
+  assert.equal(announcement.text, scene.text)
+  assert.ok(announcement.announcementId)
+  room.handle(GM, 'scene:set', scene)
+  assert.notEqual(room.viewFor(P2).scene.announcementId, announcement.announcementId)
 })
 
 test('large terrain maps support presets, GM paint, fog, and campaign export', () => {
@@ -377,6 +438,43 @@ test('transformations are shared, preserve character stats and survive campaign 
   assert.equal(room.state.characters[id].activeFormId, undefined)
 })
 
+test('approved forms apply combat stats and replace the usable skill set until reverted', () => {
+  const room = setup(() => 0.7)
+  const { id } = room.handle(P1, 'character:save', {
+    character: hero(),
+    libraryProfile: { forms: [{
+      id: 'crystal', name: 'ร่างผลึก', stats: { hp: 28, ac: 18, speed: 8, initiative: 4 },
+      abilities: { dex: 20 }, skills: [{ name: 'ผลึกพุ่ง', mode: 'combat', tier: 1 }]
+    }] }
+  })
+  const pc = room.handle(P1, 'token:spawnPc', { characterId: id })
+  const { ids: [enemy] } = room.handle(GM, 'token:spawn', { name: 'ศัตรู', rank: 2 })
+  const base = { hp: pc.hp, maxHp: pc.maxHp, ac: pc.ac, init: pc.init }
+  const action = { attackerId: pc.id, targetId: enemy, skillId: 'form:crystal:0' }
+  room.handle(P1, 'character:transform', { id, formId: 'crystal' })
+  assert.equal(pc.ac, base.ac)
+  assert.throws(() => room.handle(P1, 'attack', action), /ไม่มีสกิล/)
+  assert.throws(() => room.handle(P1, 'character:approve-forms', { id }), /GM/)
+  room.handle(GM, 'character:approve-forms', { id })
+  assert.equal(pc.ac, 18)
+  assert.equal(pc.init, 4)
+  assert.equal(pc.maxHp, 28)
+  assert.equal(pc.hp, base.hp)
+  assert.equal(room.speedOf(pc), 8)
+  const ep = room.state.characters[id].ep
+  const result = room.handle(P1, 'attack', action)
+  assert.equal(result.card.title, 'ผลึกพุ่ง')
+  assert.equal(room.state.characters[id].ep, ep - 1)
+  assert.throws(() => room.handle(P1, 'attack', { ...action, skillId: 'TEC-002' }), /ไม่มีสกิล/)
+  const restored = new Room()
+  restored.importCampaign(room.exportCampaign())
+  assert.equal(restored.state.tokens[pc.id].ac, 18)
+  room.handle(P1, 'character:transform', { id, formId: null })
+  assert.equal(pc.ac, base.ac)
+  assert.equal(pc.maxHp, base.maxHp)
+  assert.throws(() => room.handle(P1, 'attack', action), /ไม่มีสกิล/)
+})
+
 test('players cannot refill EP/HP, reset ultimates or raise stats via character:save', () => {
   const room = setup(() => 0.999)
   const { id } = room.handle(P1, 'character:save', { character: hero() })
@@ -445,8 +543,8 @@ test('tokens: size, lock, duplicate, reveal and combat movement limits', () => {
   const c = room.state.combat
   while (c.order[c.turn].tokenId !== pc.id) room.handle(GM, 'combat:next')
   room.handle(P1, 'token:move', { id: pc.id, x: 4, y: 0 })
-  assert.throws(() => room.handle(P1, 'token:move', { id: pc.id, x: 7, y: 0 }), /อีก 2 ช่อง/)
-  room.handle(P1, 'token:move', { id: pc.id, x: 6, y: 1 })
+  assert.throws(() => room.handle(P1, 'token:move', { id: pc.id, x: 7, y: 0 }), /เดินไปแล้วในเทิร์นนี้/)
+  assert.throws(() => room.handle(P1, 'token:move', { id: pc.id, x: 6, y: 1 }), /เดินไปแล้วในเทิร์นนี้/)
   room.handle(GM, 'combat:next')
   assert.throws(() => room.handle(P1, 'token:move', { id: pc.id, x: 5, y: 1 }), /เทิร์นของตัวเอง/)
   room.handle(GM, 'token:move', { id: pc.id, x: 0, y: 0 })
@@ -480,6 +578,10 @@ test('fog of war: players only see creatures on revealed cells; PCs stay visible
   const pc = room.handle(P1, 'token:spawnPc', { characterId: cid, x: 0, y: 0 })
   const { ids: [m] } = room.handle(GM, 'token:spawn', { name: 'หมาป่า', rank: 1, x: 5, y: 5 })
   room.handle(GM, 'fog:set', { enabled: true })
+  const localFog = room.visibleFog(P1)
+  assert.equal(getCell(localFog, room.state.map.cols, 2, 0), 1)
+  assert.equal(getCell(localFog, room.state.map.cols, 3, 0), 0)
+  assert.equal(getCell(room.visibleFog(P2), room.state.map.cols, 2, 0), 0)
   assert.ok(room.viewFor(P2).tokens[pc.id])
   assert.equal(room.viewFor(P2).tokens[m], undefined)
   assert.ok(room.viewFor(GM).tokens[m])
@@ -592,6 +694,142 @@ test('dynamic lighting: walls hide monsters from players, doors open them up, fo
   assert.equal(copy.state.walls.find(w => w.id === door).door, true)
   assert.equal(copy.state.settings.lighting.enabled, true)
   assert.equal(Object.values(copy.state.tokens).find(t => t.name === 'โจร').light, 2)
+})
+
+test('tactical movement finds the bridge, charges the route, and rejects a bypass', () => {
+  const room = setup()
+  const { id } = room.handle(P1, 'character:save', { character: hero() })
+  const token = room.handle(P1, 'token:spawnPc', { characterId: id, x: 1, y: 1 })
+  const cells = Array.from({ length: room.state.map.rows }, (_, y) => [3, y]).filter(([, y]) => y !== 3)
+  assert.throws(() => room.handle(P1, 'terrain:paint', { kind: 'blocked', cells }), /GM/)
+  room.handle(GM, 'terrain:paint', { kind: 'blocked', cells })
+  const preview = reachableCells(token, 6, walkRules({ map: room.state.map, walls: [], tokens: [token], token }))
+  assert.equal(preview.has(cellKey(3, 1)), false)
+  const route = routeTo(preview.get(cellKey(5, 1)))
+  assert.equal(route.length, 6)
+  assert.deepEqual(route.filter(step => step.x === 3), [{ x: 3, y: 3 }])
+  const from = { x: 1, y: 1 }
+  assert.throws(() => room.handle(P1, 'token:walk', { id: token.id, from, path: route }), /รอ GM/)
+  assert.throws(() => room.handleLive(P1, 'token:move', { id: token.id, x: 2, y: 1 }), /รอ GM/)
+  room.handle(GM, 'combat:start', {})
+  assert.throws(() => room.handle(P1, 'token:walk', {
+    id: token.id, from, path: [{ x: 2, y: 1 }, { x: 3, y: 1 }]
+  }), /เดินผ่านไม่ได้/)
+  assert.throws(() => room.handle(P1, 'token:move', { id: token.id, x: 5, y: 1 }), /เดินผ่านไม่ได้/)
+  room.handle(P1, 'token:walk', { id: token.id, from, path: route })
+  assert.equal(room.state.combat.moveUsed, 6)
+  assert.equal(token.x, 5)
+  assert.throws(() => room.handle(P1, 'token:walk', { id: token.id, from, path: route }), /เปลี่ยนตำแหน่ง/)
+  assert.throws(() => room.handle(P1, 'token:walk', {
+    id: token.id, from: { x: 5, y: 1 }, path: [{ x: 6, y: 1 }]
+  }), /เดินไปแล้วในเทิร์นนี้/)
+  const restored = new Room()
+  restored.importCampaign(room.exportCampaign())
+  assert.equal(restored.state.map.terrain['3,1'], 'blocked')
+  assert.equal(restored.state.map.terrain['3,3'], undefined)
+})
+
+test('tactical attacks validate range and walls before rolling or spending EP', () => {
+  const room = setup(() => 0.99)
+  const { id } = room.handle(P1, 'character:save', { character: hero() })
+  const actor = room.handle(P1, 'token:spawnPc', { characterId: id, x: 1, y: 1 })
+  const { ids: [target] } = room.handle(GM, 'token:spawn', { name: 'ศัตรู', rank: 5, x: 5, y: 1 })
+  const action = { attackerId: actor.id, targetId: target }
+  assert.throws(() => room.handle(P1, 'tactics:attack', action), /รอ GM/)
+  room.handle(GM, 'combat:start')
+  while (room.state.combat.order[room.state.combat.turn]?.tokenId !== actor.id) room.handle(GM, 'combat:next')
+  assert.throws(() => room.handle(P1, 'tactics:attack', action), /อยู่ในระยะ/)
+  const ep = room.state.characters[id].ep
+  const spell = { ...action, skillId: 'TEC-002' }
+  room.handle(GM, 'wall:add', { x1: 3, y1: 0, x2: 3, y2: 4 })
+  assert.throws(() => room.handle(P1, 'tactics:attack', spell), /อยู่ในระยะ/)
+  assert.equal(room.state.characters[id].ep, ep)
+  room.handle(GM, 'wall:remove', { id: room.state.walls[0].id })
+  const hit = room.handle(P1, 'tactics:attack', spell)
+  assert.equal(hit.card.kind, 'skill')
+  assert.equal(room.state.characters[id].ep, ep - 1)
+})
+
+test('each combat turn resets movement and one shared attack or skill action', () => {
+  const room = setup(() => 0.55)
+  const { id } = room.handle(P1, 'character:save', { character: hero() })
+  const pc = room.handle(P1, 'token:spawnPc', { characterId: id, x: 1, y: 1 })
+  const { ids: [enemy] } = room.handle(GM, 'token:spawn', { name: 'ศัตรู', rank: 5, x: 3, y: 1 })
+  room.handle(GM, 'combat:start')
+  const combat = room.state.combat
+  if (combat.order[combat.turn].tokenId !== pc.id) room.handle(GM, 'combat:next')
+  const attack = { attackerId: pc.id, targetId: enemy }
+  assert.throws(() => room.handle(P1, 'tactics:attack', attack), /อยู่ในระยะ/)
+  assert.equal(combat.actionUsed, false)
+  room.handle(P1, 'token:walk', { id: pc.id, from: { x: 1, y: 1 }, path: [{ x: 2, y: 1 }] })
+  assert.equal(combat.moveUsed, 1)
+  room.handle(P1, 'tactics:attack', attack)
+  assert.equal(combat.actionUsed, true)
+  const ep = room.state.characters[id].ep
+  assert.throws(() => room.handle(P1, 'attack', { ...attack, skillId: 'TEC-002' }), /ใช้ Action/)
+  assert.equal(room.state.characters[id].ep, ep)
+  assert.throws(() => room.handle(P1, 'token:walk', { id: pc.id, from: { x: 2, y: 1 }, path: [{ x: 2, y: 2 }] }), /เดินไปแล้วในเทิร์นนี้/)
+  assert.equal(combat.moveUsed, 1)
+  const restored = new Room()
+  restored.loadSnapshot(room.snapshot().state, { full: true })
+  assert.equal(restored.state.combat.actionUsed, true)
+  assert.equal(restored.state.combat.moveUsed, 1)
+  room.handle(P1, 'combat:next')
+  assert.throws(() => room.handle(P1, 'tactics:attack', attack), /เทิร์นของตัวเอง/)
+  room.handle(GM, 'combat:next')
+  assert.equal(combat.order[combat.turn].tokenId, pc.id)
+  assert.equal(combat.actionUsed, false)
+  assert.equal(combat.moveUsed, 0)
+  room.handle(P1, 'tactics:attack', { ...attack, skillId: 'TEC-002' })
+  assert.equal(combat.actionUsed, true)
+})
+
+test('difficult terrain charges two movement and cover modifies the confirmed target AC', () => {
+  const room = setup(() => 0.5)
+  const { id } = room.handle(P1, 'character:save', { character: hero() })
+  room.handle(GM, 'terrain:paint', { kind: 'blocked', cells: [[0, 0]] })
+  assert.throws(() => room.handle(P1, 'token:spawnPc', { characterId: id, x: 0, y: 0, placeOnMap: true }), /วางตัวละครไม่ได้/)
+  const pc = room.handle(P1, 'token:spawnPc', { characterId: id, x: 1, y: 1, placeOnMap: true })
+  assert.deepEqual([pc.x, pc.y], [1, 1])
+  room.handle(GM, 'terrain:paint', { kind: 'difficult', cells: [[2, 1]] })
+  const map = room.state.map
+  const walking = walkRules({ map, walls: [], tokens: [pc], token: pc })
+  const reached = reachableCells(pc, 4, walking, step => walkStepCost(map, pc, step))
+  assert.equal(reached.get('2,1').distance, 2)
+  assert.equal(reached.get('3,1').distance, 2, 'a cheaper route detours around difficult terrain')
+  room.handle(GM, 'combat:start')
+  room.handle(P1, 'token:walk', { id: pc.id, from: { x: 1, y: 1 }, path: [{ x: 2, y: 1 }] })
+  assert.equal(room.state.combat.moveUsed, 2)
+  const { ids: [targetId] } = room.handle(GM, 'token:spawn', { name: 'เป้าหมาย', rank: 2, x: 4, y: 1 })
+  const target = room.state.tokens[targetId]
+  const skill = room.state.characters[id].skills.find(s => s.id === 'TEC-002')
+  room.handle(GM, 'terrain:paint', { kind: 'cover', cells: [[3, 1]] })
+  assert.equal(attackCoverBonus(map, [], pc, target, skill), 2)
+  assert.equal(attackCoverBonus(map, [], pc, { ...target, x: 3, y: 2 }, skill), 0)
+  const hit = room.handle(P1, 'tactics:attack', { attackerId: pc.id, targetId, skillId: skill.id })
+  assert.equal(hit.card.roll.vs, target.ac + 2)
+})
+
+test('area skills validate the center and hit multiple targets for one EP and Action', () => {
+  const room = setup(() => 0.99)
+  const character = hero()
+  Object.assign(character.skills[0], { range: 4, radius: 1 })
+  const { id } = room.handle(P1, 'character:save', { character })
+  const actor = room.handle(P1, 'token:spawnPc', { characterId: id, x: 1, y: 1 })
+  const enemies = [4, 5, 7].map((x) => room.handle(GM, 'token:spawn', { name: 'ศัตรู', rank: 5, x, y: 1 }).ids[0])
+  const hp = enemies.map(id => room.state.tokens[id].hp)
+  room.handle(GM, 'combat:start')
+  while (room.state.combat.order[room.state.combat.turn]?.tokenId !== actor.id) room.handle(GM, 'combat:next')
+  const request = { attackerId: actor.id, skillId: 'TEC-002' }
+  const ep = room.state.characters[id].ep
+  assert.throws(() => room.handle(P1, 'tactics:attack', { ...request, center: { x: 6, y: 1 } }), /อยู่ในระยะ/)
+  assert.equal(room.state.characters[id].ep, ep)
+  room.handle(P1, 'tactics:attack', { ...request, center: { x: 5, y: 1 } })
+  assert.ok(room.state.tokens[enemies[0]].hp < hp[0])
+  assert.ok(room.state.tokens[enemies[1]].hp < hp[1])
+  assert.equal(room.state.tokens[enemies[2]].hp, hp[2])
+  assert.equal(room.state.characters[id].ep, ep - 1)
+  assert.equal(room.state.combat.actionUsed, true)
 })
 
 test('unknown and prototype action names are rejected', () => {

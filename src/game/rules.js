@@ -1,6 +1,6 @@
 // Game rules: a light D&D-style ruleset mapped onto the Novel Master sheet
 // (Races, Power_System sources, Skills tiers, Monster ranks).
-import { CHARACTER_CARD_STATS, MAX_CHARACTER_FORMS, MAX_FORM_SKILLS } from './characterForms.js'
+import { activeCombatForm, combatAbilities, CHARACTER_CARD_STATS, FORM_SKILL_TYPES, MAX_CHARACTER_FORMS, MAX_FORM_SKILLS, skillGeometry } from './characterForms.js'
 
 export const ABILITIES = [
   { key: 'str', th: 'พละกำลัง', short: 'STR' },
@@ -128,6 +128,7 @@ export function skillKind (category) {
 
 const HEAL_RE = /(รักษา|สมาน|ฟื้นฟู|ฟื้นคืน|เยียวยา|heal|regenerat|restor)/i
 export function isHealingSkill (skill) {
+  if (skill?.id?.startsWith('form:')) return skill.mode === 'heal'
   return skillKind(skill?.category) === 'support' && HEAL_RE.test(`${skill?.name ?? ''} ${skill?.effect ?? ''}`)
 }
 
@@ -152,6 +153,7 @@ export function skillSnapshot (skill) {
     category: String(skill.category ?? '').slice(0, 60),
     source: String(skill.source ?? '').slice(0, 20),
     tier,
+    ...skillGeometry(skill),
     effect: String(skill.effect ?? '').slice(0, 400),
     cost: String(skill.cost ?? '').slice(0, 300),
     kind: skillKind(skill.category)
@@ -182,16 +184,18 @@ export function newCharacter () {
 }
 
 /** Compute derived combat values from a character. */
-export function deriveCharacter (c) {
+export function deriveCharacter (c, { base = false } = {}) {
+  const form = base ? null : activeCombatForm(c)
+  const stats = form?.stats
   const level = clampInt(c.level, 1, MAX_LEVEL)
   const src = SOURCES[c.source] ?? SOURCES['SRC-AUR']
   const race = RACE_TRAITS[c.raceId] ?? {}
-  const ab = c.abilities ?? {}
+  const ab = base ? (c.abilities ?? {}) : combatAbilities(c)
   const conMod = mod(ab.con)
   const dexMod = mod(ab.dex)
   const strMod = mod(ab.str)
   const primaryMod = mod(ab[src.primary])
-  const prof = proficiency(level)
+  const prof = stats?.proficiency == null ? proficiency(level) : clampInt(stats.proficiency, 0, 12)
   const perLevel = Math.floor(src.hitDie / 2) + 1 + conMod
   const maxHp = Math.max(1, src.hitDie + conMod + (level - 1) * Math.max(1, perLevel) + (race.hp ?? 0))
   const maxEp = Math.max(1, 2 + level * 2 + Math.max(0, primaryMod) + (race.ep ?? 0))
@@ -201,11 +205,12 @@ export function deriveCharacter (c) {
     prof,
     primary: src.primary,
     primaryMod,
-    maxHp,
+    maxHp: stats?.hp == null ? maxHp : clampInt(stats.hp, 1, 9999),
     maxEp,
-    ac: 10 + dexMod + clampInt(c.armor ?? 0, 0, 10) + (race.ac ?? 0),
-    initiative: dexMod + (race.init ?? 0),
-    speed: Math.max(1, BASE_SPEED + (race.speed ?? 0)),
+    ac: stats?.ac == null ? 10 + dexMod + clampInt(c.armor ?? 0, 0, 10) + (race.ac ?? 0) : clampInt(stats.ac, 1, 40),
+    initiative: stats?.initiative == null ? dexMod + (race.init ?? 0) : clampInt(stats.initiative, -20, 30),
+    speed: stats?.speed == null ? Math.max(1, BASE_SPEED + (race.speed ?? 0)) : clampInt(stats.speed, 1, 30),
+    passivePerception: stats?.passivePerception == null ? 10 + mod(ab.wis) : clampInt(stats.passivePerception, 0, 50),
     weaponAttack: prof + weaponMod,
     weaponDamage: `1d8${weaponMod ? fmtMod(weaponMod) : ''}`,
     skillAttack: prof + primaryMod,
@@ -220,7 +225,7 @@ export function deriveCharacter (c) {
  * Stats/armor are checked only on creation (players can't change them afterwards).
  */
 export function playerCharacterError (c, { isNew = false, checkSkills = true } = {}) {
-  const d = deriveCharacter(c)
+  const d = deriveCharacter(c, { base: true })
   if (checkSkills) {
     if (c.skills.length > d.maxSkills) return `เลือกสกิลได้สูงสุด ${d.maxSkills} สกิลที่เลเวล ${d.level}`
     const locked = c.skills.find(s => s.tier > d.maxTier)
@@ -321,7 +326,10 @@ export function sanitizeCharacterForms (input) {
       .filter(skill => typeof skill?.name === 'string' && skill.name.trim())
       .map(skill => ({
         name: skill.name.trim().slice(0, 60),
-        effect: typeof skill.effect === 'string' ? skill.effect.trim().slice(0, 600) : ''
+        effect: typeof skill.effect === 'string' ? skill.effect.trim().slice(0, 600) : '',
+        ...(FORM_SKILL_TYPES.some(type => type.value === skill.mode) ? { mode: skill.mode } : {}),
+        ...(Number.isInteger(skill.tier) && skill.tier >= 1 && skill.tier <= 5 ? { tier: skill.tier } : {}),
+        ...skillGeometry(skill)
       })) : []
     const profile = { id: form.id, name, skills }
     for (const [key, max] of Object.entries({
@@ -374,14 +382,15 @@ export function sanitizeCharacter (input) {
     novelRef: c.novelRef ? String(c.novelRef).slice(0, 30) : null,
     color: /^#[0-9a-f]{6}$/i.test(c.color) ? c.color : '#c8892b'
   }
-  const d = deriveCharacter(out)
   if (validCharacterPortrait(c.portrait)) out.portrait = c.portrait
   if (out.portrait && validCharacterPortrait(c.fullPortrait, true)) out.fullPortrait = c.fullPortrait
   const forms = sanitizeCharacterForms(c.forms)
   if (forms.length) {
     out.forms = forms
+    if (c.formsApproved === true) out.formsApproved = true
     if (forms.some(form => form.id === c.activeFormId)) out.activeFormId = c.activeFormId
   }
+  const d = deriveCharacter(out)
   out.hp = out.hp == null ? d.maxHp : Math.min(out.hp, d.maxHp)
   out.ep = out.ep == null ? d.maxEp : Math.min(out.ep, d.maxEp)
   return out

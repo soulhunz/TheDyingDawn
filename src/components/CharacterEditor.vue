@@ -153,6 +153,17 @@
                   </q-item-section>
                 </q-item>
               </q-list>
+              <q-expansion-item v-if="c.skills.some(skill => skill.kind !== 'passive')" dense label="ระยะและพื้นที่สกิล" icon="tune">
+                <div v-for="skill in c.skills.filter(item => item.kind !== 'passive')" :key="skill.id" class="q-pa-xs">
+                  <div class="text-caption">{{ skill.name }}</div>
+                  <div class="row q-col-gutter-xs">
+                    <q-input :model-value="skill.range ?? 6" class="col" dense outlined type="number" min="1" :max="MAX_SKILL_RANGE"
+                      label="ระยะ (ช่อง)" @update:model-value="skill.range = Number($event)" />
+                    <q-input :model-value="skill.radius ?? 0" class="col" dense outlined type="number" min="0" :max="MAX_SKILL_RADIUS"
+                      label="รัศมี (0 = เป้าหมายเดียว)" @update:model-value="skill.radius = Number($event)" />
+                  </div>
+                </div>
+              </q-expansion-item>
             </div>
           </div>
         </div>
@@ -173,6 +184,7 @@ import { useDialogPluginComponent } from 'quasar'
 import { useDataStore } from '@/stores/data.js'
 import { splitName } from '@/game/sheet.js'
 import { roll } from '@/game/dice.js'
+import { MAX_SKILL_RANGE, MAX_SKILL_RADIUS } from '@/game/characterForms.js'
 import {
   ABILITIES, SOURCES, STANDARD_ARRAY, TIER_COST, MAX_INVENTORY, PLAYER_ABILITY_RANGE, PLAYER_START_ARMOR_MAX,
   newCharacter, deriveCharacter, characterFromNovel, skillSnapshot, skillKind, tierNumber, mod, fmtMod, SKILL_PREFIX_TO_SOURCE
@@ -202,7 +214,7 @@ const KIND_TH = { combat: 'ต่อสู้', support: 'สนับสนุ�
 const canEditProgress = computed(() => props.isGm)
 // players can't change race/source/stats/armor after creation (the server enforces this too)
 const locked = computed(() => Boolean(c.id) && !props.isGm)
-const derived = computed(() => deriveCharacter(c))
+const derived = computed(() => deriveCharacter(c, { base: true }))
 const maxSkills = computed(() => derived.value.maxSkills)
 const race = computed(() => data.raceById[c.raceId])
 
@@ -267,9 +279,11 @@ function applyLibraryCard (id) {
   novelPick.value = null
   const pre = newCharacter()
   const raceName = card.race?.trim().toLowerCase()
+  const raceAlias = raceName === 'ปีศาจ' ? 'rac13' : raceName
   const race = raceName && data.races.find(row => {
     const { th, en } = splitName(row.name)
-    return [row.id, th, en].some(value => value?.toLowerCase() === raceName)
+    const names = [row.id, th, en, ...th.split('/'), ...en.split('/')]
+    return names.some(value => value.trim().toLowerCase() === raceAlias)
   })
   pre.name = card.name.slice(0, 40)
   if (race) pre.raceId = race.id
@@ -299,8 +313,8 @@ function addItem () {
 function save () {
   const out = clone(c)
   out.inventory = out.inventory.filter(it => it.name.trim())
-  out.hp = props.character ? Math.min(props.character.hp ?? derived.value.maxHp, derived.value.maxHp) : null
-  out.ep = props.character ? Math.min(props.character.ep ?? derived.value.maxEp, derived.value.maxEp) : null
+  out.hp = props.character?.hp ?? null
+  out.ep = props.character?.ep ?? null
   onDialogOK({ character: out, libraryId: libraryPick.value })
 }
 </script>

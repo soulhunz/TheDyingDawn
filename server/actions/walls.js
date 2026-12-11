@@ -83,6 +83,7 @@ export const wallActions = {
     const w = getWall(this, id)
     if (!w.door) fail('นี่ไม่ใช่ประตู')
     if (!this.isGm(pid)) {
+      if (this.state.scene.points.some(p => p.doorId === id && !p.done)) fail('เปิดประตูนี้ผ่านจุดโต้ตอบฉาก')
       if (w.locked) fail('ประตูถูกล็อก')
       const near = Object.values(this.state.tokens).some(t => {
         if (t.ownerId !== pid || t.down) return false

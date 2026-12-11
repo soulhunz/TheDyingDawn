@@ -50,11 +50,17 @@
                 @edit="openEditor" @view="openSheet" @place="place" @remove="removeCharacter" @portrait="choosePortrait" />
               <TokenActions
                 v-else-if="mapReady && leftTab === 'token'"
-                :token="selectedToken" :character="selectedCharacter" :tokens="session.tokensList" :target-id="targetId"
+                :token="selectedToken" :character="selectedCharacter"
+                :aiming="aiming?.attackerId === selectedToken?.id ? aiming : null"
+                :can-act="canActThisTurn(selectedToken)"
+                :move-remaining="remainingWalk(selectedToken)" :planning-walk="planningWalk"
+                :walk-used="room.combat.active && room.combat.currentTokenId === selectedToken?.id && room.combat.moveUsed > 0"
+                @plan-walk="toggleWalkPlan"
+                @cancel-walk="planningWalk = false"
                 :can-control="selectedToken ? canControl(selectedToken) : false" :is-gm="room.isGm"
-                @act="act" @target="targetId = $event"
+                @act="act" @aim="beginAttack" @cancel-aim="cancelAttack"
               />
-              <GmPanel v-else-if="leftTab === 'gm' && room.isGm" :room="room" @act="act" @choose-play-area="choosePlayArea" @export="exportCampaign" @import="importCampaign" />
+              <GmPanel v-else-if="leftTab === 'gm' && room.isGm" :room="room" @act="act" @choose-play-area="choosePlayArea" @place-point="beginPointPlacement" @export="exportCampaign" @import="importCampaign" />
             </div>
           </q-scroll-area>
         </div>
@@ -81,10 +87,23 @@
                 <template v-if="artworkCellPixels"> · {{ artworkCellPixels }} px/ช่อง</template>
               </span>
             </header>
-            <CombatTracker :combat="room.combat" :tokens="room.tokens" :settings="room.settings" :is-gm="room.isGm" :me="room.me" @act="act" @select="selectToken" />
+            <CombatTracker :combat="room.combat" :tokens="room.tokens" :move-remaining="turnWalkRemaining"
+              :is-gm="room.isGm" :me="room.me" @act="act" @select="selectToken" />
             <q-banner v-if="room.scene.text" dense class="scene-banner">
               <div class="prewrap text-body2">{{ room.scene.text }}</div>
             </q-banner>
+          </template>
+          <section v-if="room.scene.objective" class="scene-banner shrink q-px-md q-py-sm" aria-label="เป้าหมายฉาก">
+            <div class="row items-baseline justify-between q-col-gutter-sm" aria-live="polite">
+              <div class="text-body2 col">{{ room.scene.objective.title }}</div>
+              <span class="text-weight-bold" :class="objectiveComplete ? 'text-positive' : 'text-primary'">
+                {{ room.scene.objective.progress }} / {{ room.scene.objective.total }}<template v-if="objectiveComplete"> · สำเร็จ</template>
+              </span>
+            </div>
+            <q-linear-progress rounded class="q-mt-xs" :color="objectiveComplete ? 'positive' : 'primary'"
+              :value="room.scene.objective.progress / room.scene.objective.total" aria-label="ความคืบหน้าเป้าหมายฉาก" />
+          </section>
+          <template v-if="mapReady">
             <div class="col relative-position map-stage">
               <aside class="table-tool-rail dawn-panel" aria-label="เครื่องมือโต๊ะ">
                 <q-btn flat dense :icon="toolsOpen ? 'chevron_right' : 'chevron_left'"
@@ -101,9 +120,18 @@
                 @view-character="openSheet"
                 :map="room.map" :tokens="session.tokensList" :selected-id="selectedId" :target-id="targetId"
                 :current-id="room.combat.currentTokenId" :can-move="canControl" :fog="room.fog" :is-gm="room.isGm"
+                :preview-fog="room.previewFog ?? ''"
                 :walls="room.walls ?? []" :vision="room.vision ?? ''" :lighting="room.settings.lighting ?? { enabled: false }"
                 :custom-artwork-url="session.mapImage.id === room.map.custom?.id ? session.mapImage.url : null"
-                @select="selectToken" @target="setTarget" @move="p => act('token:move', p)" @clear="selectedId = null; targetId = null"
+                :walk-allowance="walkAllowance" :walking="walking"
+                :placing="placingCharacter" :placing-busy="placingBusy"
+                :placing-point="Boolean(pointDraft)" :scene-points="room.scene.points ?? []"
+                @place-point="placePoint" @select-point="openPoint" @cancel-point="pointDraft = null"
+                @place-character="placeAt" @cancel-place="cancelPlacement"
+                :aiming="aiming" :attack-cells="attackArea" :eligible-targets="eligibleTargets"
+                :area-mode="Boolean(aimRadius)" :effect-cells="effectCells"
+                @area-hover="areaHover = $event" @area-center="selectAreaCenter"
+                @select="selectToken" @target="setTarget" @walk="confirmWalk" @cancel-aim="cancelAttack" @clear="selectedId = null; targetId = null"
                 @fog="f => act(f.reveal ? 'fog:reveal' : 'fog:hide', { cells: f.cells })"
                 @terrain="p => act('terrain:paint', p)"
                 @play-area="p => act('map:play-area', p)"
@@ -111,6 +139,25 @@
                 @door="id => act('door:toggle', { id })"
                 @door-lock="w => act('wall:update', { id: w.id, patch: { locked: !w.locked } })"
               />
+              <div v-if="pointDraft" class="attack-confirm dawn-panel">
+                <span>{{ pointDraft.doorId ? 'เลือกช่องติดประตู' : 'เลือกช่องวางจุด' }} · {{ pointDraft.title }}</span>
+                <q-btn flat dense no-caps label="ยกเลิก" @click="pointDraft = null" />
+              </div>
+              <div v-if="aiming" class="attack-confirm dawn-panel">
+                <span>{{ aimSkill?.name ?? 'โจมตี' }} · ระยะ {{ attackRange(aimSkill) }} ช่อง</span>
+                <template v-if="aimRadius">
+                  <span class="text-caption">รัศมี {{ aimRadius }} ช่อง · {{ areaCenter ? 'เลือกศูนย์กลางแล้ว' : 'คลิกเลือกช่องศูนย์กลาง' }}</span>
+                  <span v-if="affectedNames.length" class="text-caption">{{ affectedNames.join(', ') }}</span>
+                  <span v-else-if="areaCenter" class="text-caption">ไม่มีเป้าหมายในพื้นที่</span>
+                </template>
+                <span v-else class="text-caption">{{ eligibleTargets.has(targetId) ? room.tokens[targetId]?.name : (eligibleTargets.size ? 'เลือกเป้าหมายบนแผนที่' : 'ไม่มีเป้าหมายในระยะ') }}</span>
+                <span v-if="targetCover" class="text-caption text-amber-4">
+                  ที่กำบัง +{{ targetCover }} AC · AC รวม {{ room.tokens[targetId].ac + targetCover }}
+                </span>
+                <q-btn flat dense no-caps label="ยกเลิก" :disable="attacking" @click="cancelAttack" />
+                <q-btn unelevated dense no-caps color="primary" label="ยืนยัน" :loading="attacking"
+                  :disable="!canConfirmAttack" @click="confirmAttack" />
+              </div>
               <DiceTray :log="room.log" :tool-rail="toolRail" @roll="r => act('roll', r)" />
             </div>
           </template>
@@ -128,6 +175,28 @@
     </q-page-container>
 
     <HowToPlay v-model="guideOpen" :start-tab="guideSeen ? 'screen' : 'start'" />
+    <q-dialog :model-value="Boolean(announcement)" @hide="announcement = null">
+      <q-card class="dawn-panel" style="width: 540px; max-width: 90vw">
+        <q-card-section>
+          <div class="text-caption text-primary">ประกาศฉาก</div>
+          <div class="text-h5">{{ announcement?.title || 'ฉากใหม่' }}</div>
+          <div v-if="announcement?.text" class="prewrap q-mt-md">{{ announcement.text }}</div>
+        </q-card-section>
+        <q-card-actions align="right"><q-btn flat no-caps color="primary" label="รับทราบ" v-close-popup /></q-card-actions>
+      </q-card>
+    </q-dialog>
+    <q-dialog :model-value="Boolean(activePoint)" @hide="pointId = null">
+      <q-card class="dawn-panel" style="width: 380px; max-width: 90vw">
+        <q-card-section>
+          <div class="text-h6">{{ activePoint?.title }}</div>
+          <div class="text-caption q-mt-xs">{{ pointHint }}</div>
+        </q-card-section>
+        <q-card-actions align="right">
+          <q-btn flat no-caps label="ปิด" v-close-popup />
+          <q-btn v-if="canUsePoint" unelevated no-caps color="primary" label="ใช้ 1 Action" :loading="pointBusy" @click="usePoint" />
+        </q-card-actions>
+      </q-card>
+    </q-dialog>
   </q-layout>
 </template>
 
@@ -141,6 +210,9 @@ import { listCharacters } from '@/game/characterLibrary.js'
 import { createRoomPortraits } from '@/game/tokenPortrait.js'
 import { splitName } from '@/game/sheet.js'
 import { mapArtworkSize } from '@/game/terrain.js'
+import { deriveCharacter } from '@/game/rules.js'
+import { attackCells, attackCoverBonus, attackRange, canTargetAttack, cellKey, skillArea, skillRadius, walkBudget } from '@/game/tactics.js'
+import { combatSkills } from '@/game/characterForms.js'
 import PartyPanel from '@/components/PartyPanel.vue'
 import TokenActions from '@/components/TokenActions.vue'
 import GmPanel from '@/components/GmPanel.vue'
@@ -182,8 +254,64 @@ watch(guideOpen, v => {
 })
 
 const room = computed(() => session.room)
+const announcement = ref(null)
+watch(() => room.value?.scene.announcementId, (id, previous) => {
+  if (id && id !== previous) announcement.value = { ...room.value.scene }
+})
+const pointDraft = ref(null)
+const pointId = ref(null)
+const pointBusy = ref(false)
+const activePoint = computed(() => room.value?.scene.points?.find(p => p.id === pointId.value))
+const pointActor = computed(() => {
+  const state = room.value
+  return state?.tokens[state.combat.currentTokenId]
+})
+const pointHint = computed(() => {
+  const point = activePoint.value
+  const actor = pointActor.value
+  if (!point) return ''
+  if (point.done) return 'จุดนี้ทำสำเร็จแล้ว'
+  if (!actor || !canControl(actor) || actor.down) return 'ใช้ได้ในเทิร์นของตัวละครที่คุณควบคุม'
+  if (room.value.combat.actionUsed) return 'ใช้ Action ของเทิร์นนี้แล้ว'
+  if (!attackCells(room.value.map, room.value.walls, actor, null).has(cellKey(point.x, point.y))) return 'ต้องอยู่ในระยะ 1 ช่องและไม่มีสิ่งกีดขวาง'
+  return ''
+})
+const canUsePoint = computed(() => Boolean(activePoint.value && !pointHint.value))
+
+function beginPointPlacement (draft) {
+  planningWalk.value = false
+  cancelAttack()
+  cancelPlacement()
+  pointDraft.value = draft
+  if ($q.screen.lt.md) leftOpen.value = false
+}
+
+async function placePoint (cell) {
+  if (!pointDraft.value || pointBusy.value) return
+  pointBusy.value = true
+  try {
+    if (await act('scene:point:add', { ...pointDraft.value, ...cell })) pointDraft.value = null
+  } finally { pointBusy.value = false }
+}
+
+function openPoint (id) {
+  if (pointDraft.value || aiming.value || planningWalk.value || placingCharacter.value) return
+  pointId.value = id
+}
+
+async function usePoint () {
+  if (!canUsePoint.value || pointBusy.value) return
+  pointBusy.value = true
+  try {
+    if (await act('scene:point:use', { id: pointId.value, tokenId: pointActor.value.id })) pointId.value = null
+  } finally { pointBusy.value = false }
+}
 const artworkCellPixels = computed(() => room.value?.map && mapArtworkSize(room.value.map)?.cellPixels)
 const mapReady = computed(() => Boolean(room.value?.map && room.value.map.ready !== false))
+const objectiveComplete = computed(() => {
+  const objective = room.value?.scene.objective
+  return Boolean(objective && objective.progress === objective.total)
+})
 watch([mapReady, () => room.value?.isGm], ([ready, isGm]) => {
   if (!ready) leftTab.value = isGm ? 'gm' : ''
   else if (!leftTab.value || (leftTab.value === 'gm' && !isGm)) leftTab.value = 'party'
@@ -192,6 +320,78 @@ const island = computed(() => data.islandById[room.value?.scene?.islandId])
 const onlineCount = computed(() => Object.values(room.value?.players ?? {}).filter(p => p.connected).length)
 const selectedToken = computed(() => room.value?.tokens[selectedId.value] ?? null)
 const selectedCharacter = computed(() => (selectedToken.value?.characterId ? room.value.characters[selectedToken.value.characterId] : null))
+const walking = ref(false)
+const planningWalk = ref(false)
+const placingCharacter = ref(null)
+const placingBusy = ref(false)
+const aiming = ref(null)
+const areaCenter = ref(null)
+const areaHover = ref(null)
+const attacking = ref(false)
+const aimToken = computed(() => room.value?.tokens[aiming.value?.attackerId])
+const aimSkill = computed(() => {
+  const id = aiming.value?.skillId
+  return id ? combatSkills(room.value?.characters[aimToken.value?.characterId]).find(skill => skill.id === id) : null
+})
+const attackArea = computed(() => aimToken.value && (!aiming.value.skillId || aimSkill.value)
+  ? attackCells(room.value.map, room.value.walls ?? [], aimToken.value, aimSkill.value) : new Set())
+const aimRadius = computed(() => skillRadius(aimSkill.value))
+const effectCells = computed(() => {
+  const center = areaCenter.value ?? areaHover.value
+  return center && aimRadius.value && attackArea.value.has(cellKey(center.x, center.y))
+    ? skillArea(room.value.map, room.value.walls ?? [], center, aimRadius.value) : new Set()
+})
+const eligibleTargets = computed(() => new Set(aimToken.value ? session.tokensList
+  .filter(token => canTargetAttack(aimToken.value, token, aimSkill.value, aimRadius.value ? effectCells.value : attackArea.value)).map(token => token.id) : []))
+const affectedNames = computed(() => session.tokensList.filter(token => eligibleTargets.value.has(token.id)).map(token => token.name))
+const canConfirmAttack = computed(() => aimRadius.value
+  ? Boolean(areaCenter.value && eligibleTargets.value.size)
+  : eligibleTargets.value.has(targetId.value))
+const targetCover = computed(() => eligibleTargets.value.has(targetId.value)
+  ? attackCoverBonus(room.value.map, room.value.walls ?? [], aimToken.value, room.value.tokens[targetId.value], aimSkill.value)
+  : 0)
+watch([aimToken, aimSkill], ([actor, skill]) => {
+  if (aiming.value && (!actor || actor.down || (aiming.value.skillId && !skill))) cancelAttack()
+})
+watch(() => room.value?.combat?.actionUsed, used => {
+  if (used && aiming.value) cancelAttack()
+})
+
+function remainingWalk (token) {
+  if (!token || !room.value?.combat.active || token.down) return 0
+  const character = room.value.characters[token.characterId]
+  const speed = character ? deriveCharacter(character).speed : room.value.settings.speed
+  return walkBudget(token, room.value.combat, speed)
+}
+
+const walkAllowance = computed(() => {
+  return planningWalk.value ? remainingWalk(selectedToken.value) : 0
+})
+const turnWalkRemaining = computed(() => remainingWalk(room.value?.tokens[room.value.combat.currentTokenId]))
+
+function canActThisTurn (token) {
+  const combat = room.value?.combat
+  return Boolean(token && !token.down &&
+    combat?.active && combat.currentTokenId === token.id && !combat.actionUsed)
+}
+
+function toggleWalkPlan () {
+  if (walking.value || attacking.value || remainingWalk(selectedToken.value) <= 0) return
+  cancelAttack()
+  cancelPlacement()
+  pointDraft.value = null
+  planningWalk.value = !planningWalk.value
+}
+
+async function confirmWalk (payload) {
+  if (walking.value) return
+  walking.value = true
+  try {
+    if (await act('token:walk', payload)) planningWalk.value = false
+  } finally {
+    walking.value = false
+  }
+}
 const statusColor = computed(() => ({ connected: 'positive', reconnecting: 'warning', connecting: 'info' })[session.status] ?? 'negative')
 const statusLabel = computed(() => ({ connected: 'ออนไลน์', reconnecting: 'หลุด...', connecting: 'กำลังต่อ' })[session.status] ?? 'ออฟไลน์')
 
@@ -202,7 +402,9 @@ watch(() => room.value?.tokens, tokens => {
 })
 
 // when it becomes my turn, select my token automatically
-watch(() => room.value?.combat?.currentTokenId, id => {
+watch([() => room.value?.combat?.currentTokenId, () => room.value?.combat?.round], ([id]) => {
+  planningWalk.value = false
+  if (aiming.value) cancelAttack()
   const t = room.value?.tokens[id]
   if (mapReady.value && t && t.ownerId === room.value.me) {
     selectedId.value = id
@@ -243,14 +445,70 @@ async function openPlayerTest () {
 }
 
 function selectToken (id) {
+  if (selectedId.value !== id) planningWalk.value = false
   selectedId.value = id
   if (targetId.value === id) targetId.value = null
   leftTab.value = 'token'
 }
 
 function setTarget (id) {
+  if (aiming.value) {
+    if (aimRadius.value) {
+      const token = room.value?.tokens[id]
+      if (token) selectAreaCenter({ x: token.x, y: token.y })
+      return
+    }
+    if (!attacking.value && (id == null || eligibleTargets.value.has(id))) targetId.value = id
+    return
+  }
   if (id === selectedId.value) return
   targetId.value = targetId.value === id ? null : id
+}
+
+function selectAreaCenter (center) {
+  if (aiming.value && aimRadius.value && !attacking.value && attackArea.value.has(cellKey(center.x, center.y))) {
+    areaCenter.value = center
+  }
+}
+
+function beginAttack (action) {
+  const token = room.value?.tokens[action.attackerId]
+  if (!token || !canControl(token) || token.down || attacking.value) return
+  if (!canActThisTurn(token)) {
+    const combat = room.value.combat
+    const message = !combat.active ? 'รอ GM เริ่มเล่นก่อน'
+      : combat.currentTokenId === token.id ? 'ใช้ Action ของเทิร์นนี้แล้ว' : 'โจมตีหรือใช้สกิลได้ในเทิร์นของตัวเอง'
+    $q.notify({ type: 'info', message })
+    return
+  }
+  selectToken(token.id)
+  planningWalk.value = false
+  cancelPlacement()
+  pointDraft.value = null
+  targetId.value = null
+  areaCenter.value = null
+  areaHover.value = null
+  aiming.value = action
+  return true
+}
+
+function cancelAttack () {
+  aiming.value = null
+  targetId.value = null
+  areaCenter.value = null
+  areaHover.value = null
+}
+
+async function confirmAttack () {
+  if (attacking.value || !aiming.value || !canConfirmAttack.value) return
+  attacking.value = true
+  try {
+    const target = aimRadius.value ? { center: areaCenter.value } : { targetId: targetId.value }
+    const result = await act('tactics:attack', { ...aiming.value, ...target })
+    if (result) cancelAttack()
+  } finally {
+    attacking.value = false
+  }
 }
 
 async function openEditor (character) {
@@ -296,7 +554,7 @@ function openSheet (character) {
   const canEdit = room.value.isGm || character.ownerId === room.value.me
   $q.dialog({
     component: CharacterSheet,
-    componentProps: { characterId: character.id, canEdit, getTargetId: () => targetId.value }
+    componentProps: { characterId: character.id, canEdit, beginAttack }
   }).onOk(() => {
     const latest = room.value?.characters[character.id]
     if (latest) openEditor(latest)
@@ -336,9 +594,31 @@ async function choosePortrait (character) {
   }
 }
 
-async function place (c) {
-  const res = await act('token:spawnPc', { characterId: c.id, x: 1, y: Math.min(room.value.map.rows - 1, 2) })
-  if (res?.id) selectToken(res.id)
+function place (character) {
+  if (placingBusy.value || attacking.value) return
+  cancelAttack()
+  planningWalk.value = false
+  selectedId.value = null
+  placingCharacter.value = character
+  if ($q.screen.lt.md) leftOpen.value = false
+}
+
+function cancelPlacement () {
+  if (!placingBusy.value) placingCharacter.value = null
+}
+
+async function placeAt ({ x, y }) {
+  if (!placingCharacter.value || placingBusy.value) return
+  placingBusy.value = true
+  try {
+    const result = await act('token:spawnPc', { characterId: placingCharacter.value.id, x, y, placeOnMap: true })
+    if (result?.id) {
+      placingCharacter.value = null
+      selectToken(result.id)
+    }
+  } finally {
+    placingBusy.value = false
+  }
 }
 
 function removeCharacter (c) {
@@ -445,6 +725,21 @@ async function leave () {
 .map-stage {
   min-height: 0;
   background: #15110e;
+}
+.attack-confirm {
+  position: absolute;
+  z-index: 22;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  padding: 6px 8px;
 }
 .table-tool-rail {
   position: absolute;

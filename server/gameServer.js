@@ -131,7 +131,7 @@ export function createGameServer ({ port = DEFAULT_PORT, roomName, password = ''
       const pid = socket.data.playerId
       if (!pid) return reply({ ok: false, error: 'ยังไม่ได้เข้าร่วมห้อง' })
       try {
-        const result = room.handle(pid, String(msg?.type ?? ''), msg?.payload)
+        const result = room.handleLive(pid, String(msg?.type ?? ''), msg?.payload)
         reply({ ok: true, result })
         if (msg.type === 'player:kick' && result?.kickedId) kickSockets(result.kickedId)
         broadcast()

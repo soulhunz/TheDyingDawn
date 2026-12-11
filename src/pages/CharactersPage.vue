@@ -148,10 +148,22 @@
                     :disable="busy" @click="form.skills.splice(index, 1)" />
                 </div>
                 <q-input v-model.trim="skill.effect" outlined dense type="textarea" autogrow label="ผลของสกิล" maxlength="600" />
+                <div class="field-grid">
+                  <q-select :model-value="skill.mode ?? 'support'" :options="FORM_SKILL_TYPES" emit-value map-options
+                    outlined dense label="ประเภทสกิลบนโต๊ะ" @update:model-value="skill.mode = $event" />
+                  <q-select :model-value="skill.tier ?? 1" :options="[1, 2, 3, 4, 5]"
+                    outlined dense label="Tier" @update:model-value="skill.tier = $event" />
+                  <q-input :model-value="skill.range ?? 6" outlined dense type="number" min="1" :max="MAX_SKILL_RANGE"
+                    label="ระยะ (ช่อง)" :rules="[value => optionalInteger(value, 1, MAX_SKILL_RANGE)]" hide-bottom-space
+                    @update:model-value="skill.range = Number($event) || undefined" />
+                  <q-input :model-value="skill.radius ?? 0" outlined dense type="number" min="0" :max="MAX_SKILL_RADIUS"
+                    label="รัศมี (0 = เป้าหมายเดียว)" :rules="[value => optionalInteger(value, 0, MAX_SKILL_RADIUS)]" hide-bottom-space
+                    @update:model-value="skill.radius = Number($event)" />
+                </div>
               </div>
               </div>
               <div v-show="formTab === 'stats'" class="field-stack" data-form-tab="stats">
-                <p class="text-dim q-ma-none">ค่าที่ระบุในส่วนนี้ใช้แสดงบนการ์ดของร่างแปลง</p>
+                <p class="text-dim q-ma-none">ค่าที่ระบุจะใช้เมื่อแปลงร่างบนโต๊ะหลัง GM อนุมัติ ช่องที่เว้นว่างใช้ค่าจากกติกาปกติ</p>
                 <div class="field-grid">
                   <q-input v-for="stat in stats" :key="stat.key" v-model.number="form.stats[stat.key]"
                     outlined dense type="number" :label="stat.label"
@@ -233,7 +245,7 @@ import { useQuasar } from 'quasar'
 import CharacterPortrait from '@/components/CharacterPortrait.vue'
 import { listCharacters, removeCharacter, saveCharacter } from '@/game/characterLibrary.js'
 import { ABILITIES } from '@/game/rules.js'
-import { CHARACTER_CARD_STATS as stats, MAX_CHARACTER_FORMS, MAX_FORM_SKILLS } from '@/game/characterForms.js'
+import { CHARACTER_CARD_STATS as stats, FORM_SKILL_TYPES, MAX_CHARACTER_FORMS, MAX_FORM_SKILLS, MAX_SKILL_RANGE, MAX_SKILL_RADIUS } from '@/game/characterForms.js'
 
 const portraitModes = [
   { label: 'ภาพเต็ม', value: 'full' },

@@ -3,6 +3,7 @@
 import { isValidDice } from '../../src/game/dice.js'
 import { deriveCharacter, MONSTER_RANKS, MAX_TOKEN_SIZE, clampInt } from '../../src/game/rules.js'
 import { moveBlocked, sanitizeTokenVision } from '../../src/game/vision.js'
+import { canPlaceToken, walkBudget, walkRules, walkStepCost } from '../../src/game/tactics.js'
 import { fail, str } from '../util.js'
 
 function nextCopyName (name, tokens) {
@@ -13,10 +14,11 @@ function nextCopyName (name, tokens) {
 }
 
 export const tokenActions = {
-  'token:spawnPc' (pid, { characterId, x, y }) {
+  'token:spawnPc' (pid, { characterId, x, y, placeOnMap }) {
     const ch = this.state.characters[characterId] ?? fail('ไม่พบตัวละคร')
     if (!this.isGm(pid) && ch.ownerId !== pid) fail('วางได้เฉพาะตัวละครของตัวเอง')
     if (Object.values(this.state.tokens).some(t => t.characterId === characterId)) fail('ตัวละครนี้อยู่บนแผนที่แล้ว')
+    if (placeOnMap && !canPlaceToken(this.state.map, Object.values(this.state.tokens), { x, y })) fail('ช่องนี้วางตัวละครไม่ได้')
     const d = deriveCharacter(ch)
     return this.createToken({
       kind: 'pc', name: ch.name, characterId, ownerId: ch.ownerId, hp: ch.hp, maxHp: d.maxHp, ac: d.ac,
@@ -61,10 +63,50 @@ export const tokenActions = {
     if (!gm && t.locked) fail('โทเคนนี้ถูก GM ล็อกไว้')
     const nx = clampInt(x, 0, this.state.map.cols - t.size)
     const ny = clampInt(y, 0, this.state.map.rows - t.size)
+    let moveCost
+    if (Object.values(this.state.map.terrain).some(kind => kind === 'blocked' || kind === 'difficult')) {
+      const canStep = walkRules({ map: this.state.map, walls: this.state.walls, tokens: [], token: t })
+      let current = t
+      moveCost = 0
+      while (current.x !== nx || current.y !== ny) {
+        const next = { x: current.x + Math.sign(nx - current.x), y: current.y + Math.sign(ny - current.y) }
+        if (!canStep(current, next)) fail('เส้นทางนี้เดินผ่านไม่ได้ ให้เลือกเส้นทางใหม่')
+        moveCost += walkStepCost(this.state.map, t, next)
+        current = next
+      }
+    }
     if (!gm && moveBlocked(t, { x: nx, y: ny }, this.state.walls)) fail('มีกำแพงหรือประตูปิดขวางอยู่ (เดินอ้อมทีละช่วง)')
-    if (!gm) this.checkCombatMove(t, nx, ny)
+    if (!gm) this.checkCombatMove(t, nx, ny, moveCost)
     t.x = nx
     t.y = ny
+  },
+
+  'token:walk' (pid, { id, from, path }) {
+    if (!this.state.combat.active) fail('รอ GM เริ่มเล่นก่อน')
+    const token = this.getToken(id)
+    if (!this.canControlToken(pid, token)) fail('ขยับได้เฉพาะโทเคนของตัวเอง')
+    if (token.locked && !this.isGm(pid)) fail('โทเคนนี้ถูก GM ล็อกไว้')
+    if (token.down) fail('ตัวละครหมดสติอยู่')
+    if (from?.x !== token.x || from?.y !== token.y) fail('โทเคนเปลี่ยนตำแหน่งแล้ว เลือกทางเดินใหม่')
+    const { map, walls, tokens, combat } = this.state
+    const currentTokenId = combat.order[combat.turn]?.tokenId
+    const budget = walkBudget(token, { ...combat, currentTokenId }, this.speedOf(token))
+    if (combat.active && currentTokenId !== token.id) fail('ระหว่างต่อสู้ เดินได้เฉพาะในเทิร์นของตัวเอง')
+    if (combat.moveUsed > 0) fail('เดินไปแล้วในเทิร์นนี้')
+    if (!Array.isArray(path) || !path.length || path.length > budget) fail(`เดินได้อีก ${budget} ช่อง`)
+    const canStep = walkRules({ map, walls, tokens: Object.values(tokens), token })
+    let current = token
+    let cost = 0
+    for (const step of path) {
+      if (!canStep(current, step)) fail('เส้นทางนี้เดินผ่านไม่ได้')
+      cost += walkStepCost(map, token, step)
+      if (cost > budget) fail(`เดินได้อีก ${budget} ช่อง เส้นทางนี้ใช้ระยะมากเกินไป`)
+      current = step
+    }
+    token.x = current.x
+    token.y = current.y
+    if (combat.active) combat.moveUsed += cost
+    return { id, x: token.x, y: token.y }
   },
 
   'token:update' (pid, { id, patch = {} }) {

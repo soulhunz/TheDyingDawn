@@ -34,7 +34,7 @@
         <q-linear-progress v-if="character" :value="character.ep / derived.maxEp" color="info" rounded size="6px" class="q-mt-xs" />
       </div>
 
-      <div v-if="canControl" class="row q-gutter-xs q-mt-sm items-center">
+      <div v-if="canControl && (isGm || canAct)" class="row q-gutter-xs q-mt-sm items-center">
         <q-input v-model.number="hpDelta" dense outlined dark type="number" style="width: 80px" label="HP" />
         <q-btn dense unelevated color="negative" icon="remove" @click="adjust(-1)"><q-tooltip>ลด HP</q-tooltip></q-btn>
         <q-btn dense unelevated color="positive" icon="add" @click="adjust(1)"><q-tooltip>เพิ่ม HP</q-tooltip></q-btn>
@@ -71,35 +71,43 @@
     <template v-if="canControl && !token.down">
       <div class="dawn-divider" />
       <q-card-section class="q-gutter-y-sm">
-        <q-select
-          :model-value="targetId" :options="targetOptions" dense outlined dark emit-value map-options clearable
-          label="เป้าหมาย (คลิกขวาที่โทเคนก็ได้)" @update:model-value="$emit('target', $event)"
-        >
-          <template #prepend><q-icon name="gps_fixed" color="negative" /></template>
-        </q-select>
-
+        <q-btn v-if="moveRemaining > 0 || walkUsed" :outline="!planningWalk" :unelevated="planningWalk" :aria-pressed="planningWalk" :disable="walkUsed"
+          color="primary" icon="directions_walk" no-caps class="full-width"
+          :label="walkUsed ? 'เดินแล้วในเทิร์นนี้' : planningWalk ? 'ยกเลิกการเลือกทางเดิน' : `เลือกเดิน · เหลือ ${moveRemaining} ช่อง`" @click="$emit('plan-walk')" />
         <q-btn
-          unelevated color="deep-orange-9" icon="sports_kabaddi" no-caps class="full-width"
-          :label="`โจมตี (${character ? fmtMod(derived.weaponAttack) + ' · ' + derived.weaponDamage : fmtMod(token.atk) + ' · ' + token.dmg})`"
-          :disable="!targetId" @click="attack()"
-        />
+          :outline="!weaponSelected" :unelevated="weaponSelected" :aria-pressed="weaponSelected"
+          color="primary" icon="sports_kabaddi" no-caps class="full-width"
+          :label="`โจมตีปกติ · ${attackRange()} ช่อง`"
+          :disable="!canAct" @click="attack()"
+        >
+          <q-tooltip>{{ character ? `${fmtMod(derived.weaponAttack)} · ${derived.weaponDamage}` : `${fmtMod(token.atk)} · ${token.dmg}` }}</q-tooltip>
+        </q-btn>
+      </q-card-section>
 
-        <div v-if="character?.skills?.length" class="q-gutter-y-xs">
-          <div class="text-caption text-dim">สกิล</div>
-          <q-btn
-            v-for="s in character.skills" :key="s.id" outline no-caps align="left" class="full-width" size="sm"
-            :color="KIND_COLOR[s.kind]" :disable="!usable(s)" @click="attack(s)"
-          >
-            <div class="column items-start full-width">
-              <div class="row full-width no-wrap">
-                <span class="ellipsis">{{ splitName(s.name).th }}</span>
-                <q-space />
-                <span class="q-ml-sm">{{ s.kind === 'passive' ? 'ติดตัว' : `${TIER_COST[s.tier]} EP` }}</span>
+      <div class="dawn-divider" />
+      <q-card-section class="q-gutter-y-sm">
+        <q-btn :outline="!skillsOpen && !aiming?.skillId" :unelevated="skillsOpen || Boolean(aiming?.skillId)"
+          color="primary" icon="auto_fix_high" no-caps class="full-width" label="เลือกสกิล"
+          :icon-right="skillsOpen ? 'expand_less' : 'expand_more'" :aria-expanded="skillsOpen" @click="toggleSkills" />
+        <div v-if="skillsOpen">
+          <div v-if="!skills.length" class="text-caption text-dim q-pa-sm">ไม่มีสกิลที่กดใช้ได้</div>
+          <div v-else class="q-gutter-y-xs q-pt-xs">
+            <q-btn
+              v-for="s in skills" :key="s.id" :outline="aiming?.skillId !== s.id" :unelevated="aiming?.skillId === s.id"
+              :aria-pressed="aiming?.skillId === s.id" no-caps align="left" class="full-width" size="sm"
+              :color="KIND_COLOR[s.kind]" :disable="!usable(s)" @click="attack(s)"
+            >
+              <div class="column items-start full-width">
+                <div class="row full-width no-wrap">
+                  <span class="ellipsis">{{ splitName(s.name).th }}</span>
+                  <q-space />
+                  <span class="q-ml-sm">{{ TIER_COST[s.tier] }} EP · {{ attackRange(s) }} ช่อง</span>
+                </div>
+                <div class="text-caption text-dim ellipsis full-width text-left">{{ skillHint(s) }}</div>
               </div>
-              <div class="text-caption text-dim ellipsis full-width text-left">{{ skillHint(s) }}</div>
-            </div>
-            <q-tooltip max-width="320px">{{ s.effect }}<br><i>ราคา: {{ s.cost }}</i></q-tooltip>
-          </q-btn>
+              <q-tooltip max-width="320px">{{ s.effect }}<br><i>ราคา: {{ s.cost }}</i></q-tooltip>
+            </q-btn>
+          </div>
         </div>
       </q-card-section>
     </template>
@@ -114,21 +122,27 @@
 import { ref, computed, watch } from 'vue'
 import { splitName } from '@/game/sheet.js'
 import { deriveCharacter, skillDamageDice, isHealingSkill, fmtMod, initialOf, TIER_COST } from '@/game/rules.js'
-import { characterPortrait } from '@/game/characterForms.js'
+import { characterPortrait, combatSkills } from '@/game/characterForms.js'
+import { attackRange } from '@/game/tactics.js'
 
 const props = defineProps({
   token: { type: Object, default: null },
   character: { type: Object, default: null },
-  tokens: { type: Array, required: true },
-  targetId: { type: String, default: null },
+  aiming: { type: Object, default: null },
   canControl: { type: Boolean, default: false },
+  canAct: { type: Boolean, default: true },
+  moveRemaining: { type: Number, default: 0 },
+  planningWalk: Boolean,
+  walkUsed: Boolean,
   isGm: { type: Boolean, default: false }
 })
-const emit = defineEmits(['act', 'target'])
+const emit = defineEmits(['act', 'aim', 'cancel-aim', 'plan-walk', 'cancel-walk'])
+const weaponSelected = computed(() => Boolean(props.aiming && !props.aiming.skillId))
 const portrait = computed(() => characterPortrait(props.character))
+const skills = computed(() => combatSkills(props.character).filter(skill => skill.kind !== 'passive'))
 
 const KIND_TH = { pc: 'ผู้เล่น', npc: 'NPC', monster: 'มอนสเตอร์' }
-const KIND_COLOR = { combat: 'deep-orange-4', support: 'teal-4', passive: 'blue-grey-4', ultimate: 'purple-4' }
+const KIND_COLOR = { combat: 'deep-orange-4', support: 'teal-4', ultimate: 'purple-4' }
 const CONDITIONS = ['ติดพิษ', 'ติดไฟ', 'มึนงง', 'ติดตรึง', 'ตาบอด', 'หวาดกลัว', 'ล่องหน', 'เสริมพลัง', 'โล่ป้องกัน']
 
 const SIZE_OPTIONS = [
@@ -142,32 +156,37 @@ const VISION_FIELDS = [
 ]
 
 const hpDelta = ref(5)
+const skillsOpen = ref(false)
 const conditions = ref([])
 const gmNotes = ref('')
 watch(() => props.token?.conditions, v => { conditions.value = [...(v ?? [])] }, { immediate: true })
+watch(() => props.token?.id, () => { skillsOpen.value = false })
+watch(weaponSelected, selected => { if (selected) skillsOpen.value = false })
+watch(() => props.planningWalk, planning => { if (planning) skillsOpen.value = false })
 watch(() => [props.token?.id, props.token?.gmNotes], () => { gmNotes.value = props.token?.gmNotes ?? '' }, { immediate: true })
 
 const derived = computed(() => (props.character ? deriveCharacter(props.character) : null))
-const targetOptions = computed(() => props.tokens
-  .filter(t => t.id !== props.token?.id)
-  .map(t => ({ label: `${t.name} (HP ${t.hp}/${t.maxHp})${t.down ? ' · หมดสติ' : ''}`, value: t.id })))
 
 function usable (s) {
-  if (s.kind === 'passive') return false
+  if (!props.canAct || props.token.down) return false
   if (s.kind === 'ultimate' && props.character.ultimateUsed) return false
   if (props.character.ep < TIER_COST[s.tier]) return false
-  if (s.kind === 'combat' || s.kind === 'ultimate') return Boolean(props.targetId)
   return true
 }
 
 function skillHint (s) {
-  if (s.kind === 'passive') return s.effect
   if (s.kind === 'support') return isHealingSkill(s) ? `รักษา ${skillDamageDice(s, derived.value.primaryMod)}` : 'ผลตาม GM ตัดสิน'
   return `${fmtMod(derived.value.skillAttack)} · ${skillDamageDice(s, derived.value.primaryMod)}${s.kind === 'ultimate' ? ' · 1 ครั้ง/พักยาว' : ''}`
 }
 
+function toggleSkills () {
+  skillsOpen.value = !skillsOpen.value
+  if (skillsOpen.value) emit('cancel-walk')
+  if ((skillsOpen.value && weaponSelected.value) || (!skillsOpen.value && props.aiming?.skillId)) emit('cancel-aim')
+}
+
 function attack (skill) {
-  emit('act', 'attack', { attackerId: props.token.id, targetId: props.targetId, skillId: skill?.id })
+  emit('aim', { attackerId: props.token.id, skillId: skill?.id })
 }
 
 function adjust (sign) {

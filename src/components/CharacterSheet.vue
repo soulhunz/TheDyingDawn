@@ -30,11 +30,16 @@
         <q-select :model-value="activeForm?.id ?? null" :options="formOptions" dense outlined emit-value map-options
           :display-value="activeForm?.name ?? 'ร่างปกติ'"
           label="ร่างปัจจุบัน" :disable="transforming" :loading="transforming" @update:model-value="transform" />
+        <div v-if="!character.formsApproved" class="row items-center q-gutter-sm q-mt-xs">
+          <span class="text-caption text-dim">ค่าสถานะและสกิลร่างแปลงรอ GM อนุมัติ</span>
+          <q-btn v-if="session.room?.isGm" dense outline color="primary" label="อนุมัติร่างแปลง"
+            @click="run('character:approve-forms', { id: character.id })" />
+        </div>
       </q-card-section>
 
       <q-tabs v-model="tab" dense no-caps align="left" active-color="primary" indicator-color="primary" class="text-dim">
         <q-tab name="main" icon="shield" label="ภาพรวม" />
-        <q-tab name="skills" icon="auto_fix_high" :label="`สกิล (${activeForm?.skills.length ?? character.skills.length})`" />
+        <q-tab name="skills" icon="auto_fix_high" :label="`สกิล (${activeForm?.skills.length ?? skills.length})`" />
         <q-tab name="items" icon="backpack" :label="`สัมภาระ (${character.inventory?.length ?? 0})`" />
         <q-tab name="notes" icon="history_edu" label="บันทึก" />
       </q-tabs>
@@ -60,8 +65,8 @@
           <div class="row q-col-gutter-sm text-center">
             <div v-for="s in vitals" :key="s.label" class="col-4 col-sm-2">
               <div
-                class="dawn-panel q-pa-xs stat" :class="{ rollable: s.roll && canEdit }"
-                @click="s.roll && canEdit && check(s.roll)"
+                class="dawn-panel q-pa-xs stat" :class="{ rollable: s.roll && canCheck }"
+                @click="s.roll && canCheck && check(s.roll)"
               >
                 <div class="text-caption text-dim">{{ s.label }}</div>
                 <div class="text-subtitle1 text-weight-bold">{{ s.value }}</div>
@@ -75,17 +80,17 @@
 
           <div>
             <div class="text-subtitle2 q-mb-xs">
-              ค่าความสามารถ <span v-if="canEdit" class="text-caption text-dim">— แตะเพื่อทอย d20</span>
+              ค่าความสามารถ <span v-if="canCheck" class="text-caption text-dim">— แตะเพื่อทอย d20</span>
             </div>
             <div class="row q-col-gutter-sm text-center">
               <div v-for="a in ABILITIES" :key="a.key" class="col-4 col-sm-2">
                 <div
-                  class="dawn-panel q-pa-xs stat" :class="{ primary: a.key === d.primary, rollable: canEdit }"
-                  @click="canEdit && check(a.key)"
+                  class="dawn-panel q-pa-xs stat" :class="{ primary: a.key === d.primary, rollable: canCheck }"
+                  @click="canCheck && check(a.key)"
                 >
                   <div class="text-caption text-dim">{{ a.short }}</div>
-                  <div class="text-h6 text-weight-bold">{{ fmtMod(mod(character.abilities[a.key])) }}</div>
-                  <div class="text-caption">{{ character.abilities[a.key] }}</div>
+                  <div class="text-h6 text-weight-bold">{{ fmtMod(mod(abilities[a.key])) }}</div>
+                  <div class="text-caption">{{ abilities[a.key] }}</div>
                   <q-tooltip>{{ a.th }}</q-tooltip>
                 </div>
               </div>
@@ -102,7 +107,7 @@
                   </div>
                   <q-btn
                     v-if="canEdit" dense unelevated color="deep-orange-9" icon="sports_kabaddi" no-caps label="โจมตี"
-                    :disable="!token" @click="attack(null)"
+                    :disable="Boolean(turnBlock)" @click="attack(null)"
                   />
                 </div>
               </div>
@@ -120,11 +125,17 @@
 
         <q-tab-panel v-if="activeForm" name="skills">
           <div class="text-subtitle2 q-mb-sm">{{ activeForm.name }}</div>
-          <q-list v-if="activeForm.skills.length" bordered separator class="rounded-borders">
-            <q-item v-for="(skill, index) in activeForm.skills" :key="index">
+          <q-list v-if="formSkills.length" bordered separator class="rounded-borders">
+            <q-item v-for="(skill, index) in formSkills" :key="skill.id ?? index">
               <q-item-section>
                 <q-item-label>{{ skill.name }}</q-item-label>
                 <q-item-label caption class="prewrap">{{ skill.effect }}</q-item-label>
+              </q-item-section>
+              <q-item-section v-if="canEdit && character.formsApproved" side>
+                <q-btn dense unelevated no-caps :color="KIND_COLOR[skill.kind]" icon="bolt"
+                  :label="`ใช้ · ${TIER_COST[skill.tier]} EP`" :disable="!canUse(skill)" @click="attack(skill.id)">
+                  <q-tooltip v-if="!canUse(skill)">{{ blockReason(skill) }}</q-tooltip>
+                </q-btn>
               </q-item-section>
             </q-item>
           </q-list>
@@ -185,13 +196,12 @@ import { useDataStore } from '@/stores/data.js'
 import { useSessionStore } from '@/stores/session.js'
 import { splitName } from '@/game/sheet.js'
 import { ABILITIES, TIER_COST, deriveCharacter, initialOf, mod, fmtMod } from '@/game/rules.js'
-import { activeCharacterForm, characterFullPortrait, characterPortrait, CHARACTER_CARD_STATS } from '@/game/characterForms.js'
+import { activeCharacterForm, characterFullPortrait, characterPortrait, combatAbilities, combatSkills, CHARACTER_CARD_STATS } from '@/game/characterForms.js'
 
 const props = defineProps({
   characterId: { type: String, required: true },
   canEdit: { type: Boolean, default: false },
-  // current map target, read when a button is pressed (the dialog props don't update)
-  getTargetId: { type: Function, default: () => null }
+  beginAttack: { type: Function, required: true }
 })
 defineEmits([...useDialogPluginComponent.emits])
 const { dialogRef, onDialogHide, onDialogOK, onDialogCancel } = useDialogPluginComponent()
@@ -208,6 +218,9 @@ const transforming = ref(false)
 
 const character = computed(() => session.room?.characters[props.characterId] ?? null)
 const activeForm = computed(() => activeCharacterForm(character.value))
+const skills = computed(() => combatSkills(character.value))
+const abilities = computed(() => character.value ? combatAbilities(character.value) : {})
+const formSkills = computed(() => character.value?.formsApproved ? skills.value : (activeForm.value?.skills ?? []))
 const formStats = computed(() => [
   ...CHARACTER_CARD_STATS.map(({ key, label }) => ({ label, value: activeForm.value?.stats?.[key] })),
   ...ABILITIES.map(({ key, short }) => ({ label: short, value: activeForm.value?.abilities?.[key] }))
@@ -219,7 +232,7 @@ const formNotes = computed(() => [
 ].map(note => ({ ...note, value: activeForm.value?.[note.key] })).filter(note => note.value))
 const portrait = computed(() => characterPortrait(character.value))
 const sheetBackground = computed(() => characterFullPortrait(character.value) ?? portrait.value)
-const mayTransform = computed(() => session.room?.isGm || character.value?.ownerId === session.room?.me)
+const mayTransform = computed(() => session.room?.isGm || (session.room?.combat.active && character.value?.ownerId === session.room?.me))
 const formOptions = computed(() => [
   { label: 'ร่างปกติ', value: null },
   ...(character.value?.forms ?? []).map(form => ({ label: form.name, value: form.id }))
@@ -229,6 +242,8 @@ watch(character, c => { if (!c) onDialogCancel() })
 
 const d = computed(() => deriveCharacter(character.value))
 const token = computed(() => session.tokensList.find(t => t.characterId === props.characterId) ?? null)
+const canCheck = computed(() => props.canEdit && token.value && !token.value.down &&
+  session.room?.combat.active && session.room.combat.currentTokenId === token.value.id)
 const raceName = computed(() => splitName(data.raceById[character.value.raceId]?.name ?? character.value.raceId).th)
 const sourceName = computed(() => splitName(data.sourceById[character.value.source]?.name ?? character.value.source).th)
 const ownerName = computed(() => session.room?.players[character.value.ownerId]?.name ?? '—')
@@ -241,11 +256,20 @@ const vitals = computed(() => [
   { label: 'Tier สูงสุด', value: d.value.maxTier }
 ])
 const actionHint = computed(() => (token.value
-  ? 'โจมตีและใช้สกิลกับเป้าหมายที่เลือกไว้บนแผนที่ (คลิกขวาที่โทเคน)'
+  ? 'กดโจมตีหรือใช้สกิล แล้วเลือกเป้าหมายบนแผนที่'
   : 'วางตัวละครบนแผนที่ก่อน จึงจะโจมตีหรือใช้สกิลได้'))
 
-function blockReason (s) {
+const turnBlock = computed(() => {
   if (!token.value) return 'ยังไม่ได้วางตัวละครบนแผนที่'
+  if (token.value.down) return 'ตัวละครหมดสติ'
+  const combat = session.room?.combat
+  if (!combat?.active) return 'รอ GM เริ่มเล่นก่อน'
+  if (combat.currentTokenId !== token.value.id) return 'ยังไม่ถึงเทิร์นของตัวเอง'
+  return combat.actionUsed ? 'ใช้ Action ของเทิร์นนี้แล้ว' : ''
+})
+
+function blockReason (s) {
+  if (turnBlock.value) return turnBlock.value
   if (s.kind === 'ultimate' && character.value.ultimateUsed) return 'ใช้ท่าไม้ตายไปแล้ว'
   if (character.value.ep < (TIER_COST[s.tier] ?? 1)) return 'EP ไม่พอ'
   return ''
@@ -261,7 +285,7 @@ async function run (type, payload) {
 }
 
 function check (ability) {
-  run('check', { characterId: props.characterId, ability, secret: secret.value })
+  run('tactics:check', { characterId: props.characterId, ability, secret: secret.value })
 }
 
 async function transform (formId) {
@@ -276,7 +300,7 @@ async function transform (formId) {
 
 function attack (skillId) {
   if (!token.value) return
-  run('attack', { attackerId: token.value.id, targetId: props.getTargetId() ?? undefined, skillId: skillId ?? undefined })
+  if (props.beginAttack({ attackerId: token.value.id, skillId: skillId ?? undefined })) onDialogCancel()
 }
 </script>
 

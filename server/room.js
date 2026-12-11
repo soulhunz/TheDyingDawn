@@ -8,13 +8,15 @@ import {
 import { decodeFog, encodeFog, fillFog, getCell, resizeFog, isAreaRevealed } from '../src/game/fog.js'
 import { TERRAIN, TERRAIN_PRESETS, CUSTOM_ARTWORK, customArtworkSize, mapArtworkSize, mapGridLimits, terrainArtwork, terrainWithin } from '../src/game/terrain.js'
 import { buildMapImage, sanitizeMapImage } from './mapImage.js'
-import { computeVision, wallsSeen, sanitizeTokenVision } from '../src/game/vision.js'
+import { computeVision, distanceToWall, wallsSeen, sanitizeTokenVision } from '../src/game/vision.js'
 import { GameError, fail, str, uid } from './util.js'
 import { migrate, SAVE_VERSION } from './migrations.js'
 import { tokenActions } from './actions/tokens.js'
 import { gmActions, sanitizeSettings, sanitizeEncounters } from './actions/gm.js'
 import { fogActions } from './actions/fog.js'
 import { wallActions, sanitizeWalls } from './actions/walls.js'
+import { combatAbilities, combatSkills } from '../src/game/characterForms.js'
+import { attackCells, attackCoverBonus, canTargetAttack, cellKey, skillArea, skillRadius } from '../src/game/tactics.js'
 
 const LOG_LIMIT = 300
 const MAX_TOKENS = 80
@@ -23,7 +25,19 @@ const MAX_CHARACTERS = 40
 // fields a player can't change on an existing character (only the GM can)
 const PLAYER_LOCKED_FIELDS = ['level', 'xp', 'hp', 'ep', 'ultimateUsed', 'abilities', 'armor', 'raceId', 'source']
 
-const emptyCombat = () => ({ active: false, round: 0, turn: 0, order: [], moveUsed: 0 })
+const emptyCombat = () => ({ active: false, round: 0, turn: 0, order: [], moveUsed: 0, actionUsed: false })
+
+function sceneObjective (data) {
+  const title = str(data?.title, 120)
+  if (!title) return null
+  const total = clampInt(data.total, 1, 999)
+  return { title, total, progress: clampInt(data.progress ?? 0, 0, total) }
+}
+
+function onMap (point, map) {
+  return Number.isInteger(point?.x) && Number.isInteger(point.y) &&
+    point.x >= 0 && point.y >= 0 && point.x < map.cols && point.y < map.rows
+}
 
 function setCharacterPortraits (character, portrait, fullPortrait) {
   if (portrait !== null && !validCharacterPortrait(portrait)) fail('รูปโปรไฟล์ไม่ถูกต้องหรือมีขนาดใหญ่เกินไป')
@@ -51,7 +65,7 @@ export function createInitialState (name = 'โต๊ะแห่งรุ่ง
     fog: { enabled: false, revealed: fillFog(20, 14, false) },
     walls: [],
     settings: sanitizeSettings({}),
-    scene: { title: 'บทนำ', text: '', islandId: null },
+    scene: { title: 'บทนำ', text: '', islandId: null, objective: null, points: [] },
     combat: emptyCombat(),
     pendingXp: 0,
     gmNotes: '',
@@ -109,6 +123,17 @@ export class Room {
     return decodeFog(this.state.fog.revealed, cols, rows)
   }
 
+  nearbyVision (pid = null) {
+    const { map, tokens, walls } = this.state
+    const viewers = Object.values(tokens).filter(token => token.kind === 'pc' && (pid == null || token.ownerId === pid))
+      .map(token => ({ ...token, sight: 2 }))
+    return computeVision({ cols: map.cols, rows: map.rows, walls, viewers })
+  }
+
+  visibleFog (pid = null, nearby = this.nearbyVision(pid)) {
+    return this.fogBits().map((byte, i) => byte | nearby[i])
+  }
+
   /**
    * Hidden by the GM, an NPC/monster in unrevealed fog, or (dynamic lighting) out of the party's sight:
    * players must not learn about it. Used for log secrecy; viewFor also checks each player's own sight.
@@ -118,7 +143,7 @@ export class Room {
     if (token.hidden) return true
     if (token.kind === 'pc') return false
     const { cols } = this.state.map
-    if (this.state.fog.enabled && !isAreaRevealed(bits ?? this.fogBits(), cols, token.x, token.y, token.size)) return true
+    if (this.state.fog.enabled && !isAreaRevealed(bits ?? this.visibleFog(), cols, token.x, token.y, token.size)) return true
     const v = vision === undefined ? this.visionBits() : vision
     return Boolean(v) && !isAreaRevealed(v, cols, token.x, token.y, token.size)
   }
@@ -182,15 +207,15 @@ export class Room {
     return ch ? deriveCharacter(ch).speed : this.state.settings.speed
   }
 
-  /** When the GM enforces combat movement, players move only on their turn and within their speed. */
-  checkCombatMove (token, x, y) {
+  /** Legacy player movement shares the same turn allowance as walking a route. */
+  checkCombatMove (token, x, y, cost = Math.max(Math.abs(x - token.x), Math.abs(y - token.y))) {
     const c = this.state.combat
-    if (!c.active || !this.state.settings.enforceTurnMove) return
+    if (!c.active) return
     if (c.order[c.turn]?.tokenId !== token.id) fail('ระหว่างต่อสู้ เดินได้เฉพาะในเทิร์นของตัวเอง')
-    const dist = Math.max(Math.abs(x - token.x), Math.abs(y - token.y))
+    if (c.moveUsed > 0) fail('เดินไปแล้วในเทิร์นนี้')
     const speed = this.speedOf(token)
-    if (c.moveUsed + dist > speed) fail(`เดินได้อีก ${Math.max(0, speed - c.moveUsed)} ช่องในเทิร์นนี้ (ความเร็ว ${speed})`)
-    c.moveUsed += dist
+    if (c.moveUsed + cost > speed) fail(`เดินได้อีก ${Math.max(0, speed - c.moveUsed)} ช่องในเทิร์นนี้ (ความเร็ว ${speed})`)
+    c.moveUsed += cost
   }
 
   // ---------- membership ----------
@@ -231,12 +256,17 @@ export class Room {
     const currentTokenId = s.combat.order[s.combat.turn]?.tokenId ?? null
     if (this.isGm(pid)) {
       // party vision lets the GM preview what players see
-      const party = this.visionBits()
-      return { ...s, combat: { ...s.combat, currentTokenId }, vision: party ? encodeFog(party) : '', me: pid, isGm: true }
+      const nearby = s.fog.enabled ? this.nearbyVision() : null
+      const rawParty = this.visionBits()
+      const party = nearby && rawParty ? rawParty.map((byte, i) => byte | nearby[i]) : rawParty
+      return { ...s, combat: { ...s.combat, currentTokenId }, vision: party ? encodeFog(party) : '',
+        previewFog: nearby ? encodeFog(this.visibleFog(null, nearby)) : '', me: pid, isGm: true }
     }
 
-    const bits = s.fog.enabled ? this.fogBits() : null
-    const vision = this.visionBits(pid)
+    const nearby = s.fog.enabled ? this.nearbyVision(pid) : null
+    const bits = nearby ? this.visibleFog(pid, nearby) : null
+    const rawVision = this.visionBits(pid)
+    const vision = nearby && rawVision ? rawVision.map((byte, i) => byte | nearby[i]) : rawVision
     const { cols, rows } = s.map
     const tokens = {}
     for (const [id, t] of Object.entries(s.tokens)) {
@@ -255,11 +285,12 @@ export class Room {
     const order = s.combat.order.filter(o => tokens[o.tokenId])
     return {
       ...s,
+      scene: known ? { ...s.scene, points: s.scene.points.filter(p => getCell(known, cols, p.x, p.y)) } : s.scene,
       map: known ? { ...s.map, terrain: terrainWithin(s.map.terrain, cols, rows, (x, y) => getCell(known, cols, x, y)) } : s.map,
       tokens,
       characters,
       log: s.log.filter(e => !e.visibleTo || e.visibleTo.includes(pid)),
-      fog: s.fog.enabled ? s.fog : { enabled: false, revealed: '' },
+      fog: bits ? { ...s.fog, revealed: encodeFog(bits) } : { enabled: false, revealed: '' },
       walls,
       vision: vision ? encodeFog(vision) : '',
       gmNotes: '',
@@ -271,6 +302,16 @@ export class Room {
   }
 
   // ---------- dispatcher ----------
+  handleLive (pid, type, payload) {
+    if (type === 'attack') return this.handle(pid, 'tactics:attack', payload)
+    if (type === 'check') return this.handle(pid, 'tactics:check', payload)
+    if (!this.isGm(pid) && !this.state.combat.active &&
+        ['token:move', 'hp:adjust', 'token:update', 'door:toggle', 'character:transform'].includes(type)) {
+      fail('รอ GM เริ่มเล่นก่อน')
+    }
+    return this.handle(pid, type, payload)
+  }
+
   handle (pid, type, payload = {}) {
     if (!this.state.players[pid]) fail('ยังไม่ได้เข้าร่วมห้อง')
     const fn = Object.hasOwn(ACTIONS, type) ? ACTIONS[type] : null
@@ -428,7 +469,13 @@ export class Room {
       })
       created.down = created.hp === 0
     }
-    this.state.scene = { title: str(data.scene?.title, 80), text: str(data.scene?.text, 3000), islandId: str(data.scene?.islandId, 10) || null }
+    for (const character of Object.values(chars)) {
+      if (character.formsApproved && character.activeFormId) this.syncFormStats(character)
+    }
+    this.state.scene = { title: str(data.scene?.title, 80), text: str(data.scene?.text, 3000), islandId: str(data.scene?.islandId, 10) || null, objective: sceneObjective(data.scene?.objective) }
+    const points = Array.isArray(data.scene?.points) ? data.scene.points : []
+    this.state.scene.points = points.slice(0, 30).filter(p => onMap(p, this.state.map) && str(p.title, 80))
+      .map(p => ({ id: uid('point'), title: str(p.title, 80), x: p.x, y: p.y, done: p.done === true, doorId: str(p.doorId, 64) || null }))
     this.state.settings = sanitizeSettings(data.settings)
     this.state.gmNotes = str(data.gmNotes, 5000)
     this.state.encounters = sanitizeEncounters(data.encounters)
@@ -453,7 +500,8 @@ export class Room {
         round: clampInt(data.combat.round, 1, 100000),
         turn: clampInt(data.combat.turn, 0, order.length - 1),
         order,
-        moveUsed: clampInt(data.combat.moveUsed ?? 0, 0, 1000)
+        moveUsed: clampInt(data.combat.moveUsed ?? 0, 0, 1000),
+        actionUsed: data.combat.actionUsed === true
       }
     }
     this.state.log = (Array.isArray(data.log) ? data.log : [])
@@ -474,6 +522,7 @@ export class Room {
   announceTurn () {
     const c = this.state.combat
     c.moveUsed = 0
+    c.actionUsed = false
     const entry = c.order[c.turn]
     const t = entry && this.state.tokens[entry.tokenId]
     if (!t) return
@@ -488,6 +537,69 @@ export class Room {
     const idx = c.order.findIndex(o => o.tokenId === currentId)
     c.turn = idx >= 0 ? idx : Math.min(c.turn, Math.max(0, c.order.length - 1))
     if (!c.order.length) ACTIONS['combat:end'].call(this)
+    else if (idx < 0) this.announceTurn()
+  }
+
+  resolveAttackTarget (attacker, target, ch, skill, cost, pid, coverOrigin, radius) {
+    // Support skills narrate their effects; healing skills restore HP.
+    if (skill && (skill.kind === 'support' || skill.kind === 'passive')) {
+      if (isHealingSkill(skill)) {
+        const who = target ?? attacker
+        const d = deriveCharacter(ch)
+        const r = this.roll(skillDamageDice(skill, d.primaryMod))
+        const amount = Math.max(1, r.total)
+        this.applyHp(who, who.hp + amount)
+        return this.pushLog({
+          type: 'action', from: attacker.name, text: `💚 ${attacker.name} ใช้ ${skill.name} รักษา ${who.name} +${amount} HP`,
+          detail: `${r.text} · -${cost} EP`,
+          card: {
+            kind: 'heal', title: skill.name, actor: attacker.name, target: who.name, tier: skill.tier, cost,
+            effect: skill.effect, amount: { total: amount, detail: r.text }
+          },
+          dice: diceFaces(r),
+          ...this.secrecy([attacker, who], pid)
+        })
+      }
+      return this.pushLog({
+        type: 'action', from: attacker.name, text: `✨ ${attacker.name} ใช้ ${skill.name}${target ? ` กับ ${target.name}` : ''}`,
+        detail: `${skill.effect} · -${cost} EP (GM ตัดสินผล)`,
+        card: { kind: 'effect', title: skill.name, actor: attacker.name, target: target?.name ?? null, tier: skill.tier, cost, effect: skill.effect },
+        ...this.secrecy([attacker, target], pid)
+      })
+    }
+
+    const prof = this.attackProfile(attacker, skill)
+    const atk = this.roll(`1d20${prof.bonus ? fmtMod(prof.bonus) : ''}`)
+    const nat = naturalD20(atk)
+    const crit = nat === 20
+    const coverBonus = attackCoverBonus(this.state.map, this.state.walls, coverOrigin, target, radius ? { ...skill, range: radius } : skill)
+    const targetAc = target.ac + coverBonus
+    const hit = nat !== 1 && (crit || atk.total >= targetAc)
+    let dmgText = ''
+    let dmg = 0
+    let dmgRoll = null
+    if (hit) {
+      dmgRoll = this.roll(prof.dmg, { crit })
+      dmg = Math.max(1, dmgRoll.total)
+      this.applyHp(target, target.hp - dmg)
+      dmgText = `${dmgRoll.text} = ${dmg}`
+    }
+    const outcome = crit ? 'crit' : hit ? 'hit' : nat === 1 ? 'fumble' : 'miss'
+    const verdict = { crit: '💥 คริติคอล!', hit: '🎯 โดน', fumble: '❌ พลาดอย่างแรง', miss: '🛡️ พลาด' }[outcome]
+    return this.pushLog({
+      type: 'action',
+      from: attacker.name,
+      text: `⚔️ ${attacker.name} → ${target.name} (${prof.label}) ${verdict}${hit ? ` ${dmg} ดาเมจ` : ''}`,
+      detail: `ทอย ${atk.text} = ${atk.total} vs AC ${targetAc}${coverBonus ? ` (+${coverBonus} ที่กำบัง)` : ''}${dmgText ? ` · ดาเมจ ${dmgText}` : ''}${cost ? ` · -${cost} EP` : ''}`,
+      card: {
+        kind: skill ? 'skill' : 'attack', title: prof.label, actor: attacker.name, target: target.name,
+        tier: skill?.tier ?? null, cost, effect: skill?.effect ?? null, outcome,
+        roll: { total: atk.total, detail: atk.text, nat, vs: targetAc },
+        damage: dmgRoll ? { total: dmg, detail: dmgRoll.text } : null
+      },
+      dice: diceFaces([atk, dmgRoll].filter(Boolean)),
+      ...this.secrecy([attacker, target], pid)
+    })
   }
 
   spendSkill (ch, skill) {
@@ -497,6 +609,19 @@ export class Room {
     ch.ep -= cost
     if (skill.kind === 'ultimate') ch.ultimateUsed = true
     return cost
+  }
+
+  syncFormStats (character) {
+    const stats = deriveCharacter(character)
+    character.hp = Math.min(character.hp, stats.maxHp)
+    character.ep = Math.min(character.ep, stats.maxEp)
+    for (const token of Object.values(this.state.tokens)) {
+      if (token.characterId !== character.id) continue
+      Object.assign(token, {
+        hp: character.hp, maxHp: stats.maxHp, ac: stats.ac,
+        init: stats.initiative, down: character.hp === 0
+      })
+    }
   }
 }
 
@@ -527,13 +652,22 @@ const ACTIONS = {
   },
 
   /** Ability check from the character sheet: d20 + ability modifier, shown as a chat card. */
+  'tactics:check' (pid, payload) {
+    const combat = this.state.combat
+    if (!combat.active) fail('รอ GM เริ่มเล่นก่อน')
+    if (this.state.tokens[combat.order[combat.turn]?.tokenId]?.characterId !== payload.characterId) {
+      fail('ทอยเช็กได้ในเทิร์นของตัวเอง')
+    }
+    return ACTIONS.check.call(this, pid, payload)
+  },
+
   check (pid, { characterId, ability, secret }) {
     const ch = this.state.characters[characterId] ?? fail('ไม่พบตัวละคร')
     if (!this.isGm(pid) && ch.ownerId !== pid) fail('ทอยได้เฉพาะตัวละครของตัวเอง')
     const isInit = ability === 'init'
     const a = ABILITIES.find(x => x.key === ability)
     if (!a && !isInit) fail('ไม่รู้จักค่าความสามารถนี้')
-    const bonus = isInit ? deriveCharacter(ch).initiative : mod(ch.abilities[a.key])
+    const bonus = isInit ? deriveCharacter(ch).initiative : mod(combatAbilities(ch)[a.key])
     const r = this.roll(`1d20${bonus ? fmtMod(bonus) : ''}`)
     const title = isInit ? 'Initiative' : `ทดสอบ ${a.short}`
     const nat = naturalD20(r)
@@ -558,6 +692,7 @@ const ACTIONS = {
       incoming.fullPortrait = existing.fullPortrait
       incoming.forms = existing.forms
       incoming.activeFormId = existing.activeFormId
+      incoming.formsApproved = existing.formsApproved
       // players can't grant themselves progress, resources or better stats; only the GM changes those
       if (!gm) for (const k of PLAYER_LOCKED_FIELDS) incoming[k] = structuredClone(existing[k])
     } else {
@@ -565,6 +700,7 @@ const ACTIONS = {
       delete incoming.fullPortrait
       delete incoming.forms
       delete incoming.activeFormId
+      delete incoming.formsApproved
       if (Object.keys(this.state.characters).length >= MAX_CHARACTERS) fail('ตัวละครเต็มแล้ว')
       incoming.id = uid('c')
       incoming.ownerId = gm ? (incoming.ownerId ?? pid) : pid
@@ -574,7 +710,10 @@ const ACTIONS = {
     if (!existing && libraryProfile) {
       setCharacterPortraits(fixed, libraryProfile.portrait ?? null, libraryProfile.fullPortrait)
       const forms = sanitizeCharacterForms(libraryProfile.forms)
-      if (forms.length) fixed.forms = forms
+      if (forms.length) {
+        fixed.forms = forms
+        if (gm) fixed.formsApproved = true
+      }
     }
     if (!gm) {
       const checkSkills = !existing || JSON.stringify(fixed.skills) !== JSON.stringify(existing.skills)
@@ -586,7 +725,10 @@ const ACTIONS = {
     // keep linked tokens in sync
     const d = deriveCharacter(fixed)
     for (const t of Object.values(this.state.tokens)) {
-      if (t.characterId === fixed.id) Object.assign(t, { name: fixed.name, maxHp: d.maxHp, hp: fixed.hp, ac: d.ac, color: fixed.color, ownerId: fixed.ownerId })
+      if (t.characterId === fixed.id) Object.assign(t, {
+        name: fixed.name, maxHp: d.maxHp, hp: fixed.hp, ac: d.ac, init: d.initiative,
+        down: fixed.hp === 0, color: fixed.color, ownerId: fixed.ownerId
+      })
     }
     return { id: fixed.id }
   },
@@ -606,9 +748,13 @@ const ACTIONS = {
     setCharacterPortraits(character, portrait, fullPortrait)
     if (forms !== undefined) {
       const nextForms = sanitizeCharacterForms(forms)
+      const changed = JSON.stringify(nextForms) !== JSON.stringify(character.forms ?? [])
       if (nextForms.length) character.forms = nextForms
       else delete character.forms
+      if (nextForms.length && this.isGm(pid)) character.formsApproved = true
+      else if (changed) delete character.formsApproved
       if (!nextForms.some(form => form.id === character.activeFormId)) delete character.activeFormId
+      this.syncFormStats(character)
     }
     return { id }
   },
@@ -622,87 +768,75 @@ const ACTIONS = {
       if (!character.forms?.some(form => form.id === formId)) fail('ไม่พบร่างแปลง')
       character.activeFormId = formId
     }
+    this.syncFormStats(character)
     return { id, formId }
   },
 
+  'character:approve-forms' (pid, { id }) {
+    if (!this.isGm(pid)) fail('คำสั่งนี้สำหรับ GM เท่านั้น')
+    const character = Object.hasOwn(this.state.characters, id) && this.state.characters[id]
+    if (!character?.forms?.length) fail('ไม่พบร่างแปลง')
+    character.formsApproved = true
+    this.syncFormStats(character)
+    return { id }
+  },
+
   /** Weapon attack or skill use. Resolves the roll on the server. */
-  attack (pid, { attackerId, targetId, skillId }) {
+  'tactics:attack' (pid, payload) {
+    if (!this.state.combat.active) fail('รอ GM เริ่มเล่นก่อน')
+    return ACTIONS.attack.call(this, pid, payload, true)
+  },
+
+  attack (pid, { attackerId, targetId, skillId, center }, tactical = false) {
     const attacker = this.getToken(attackerId)
     if (!this.canControlToken(pid, attacker)) fail('สั่งได้เฉพาะโทเคนของตัวเอง')
     if (attacker.down) fail(`${attacker.name} หมดสติอยู่`)
+    const { combat, map, walls } = this.state
+    if (combat.active) {
+      if (combat.order[combat.turn]?.tokenId !== attacker.id) fail('โจมตีหรือใช้สกิลได้ในเทิร์นของตัวเอง')
+      if (combat.actionUsed) fail('ใช้ Action ของเทิร์นนี้แล้ว')
+    }
     const ch = this.characterOf(attacker)
     let skill = null
     if (skillId) {
       if (!ch) fail('โทเคนนี้ไม่มีสกิล')
-      skill = ch.skills.find(s => s.id === skillId) ?? fail('ตัวละครไม่มีสกิลนี้')
+      skill = combatSkills(ch).find(s => s.id === skillId) ?? fail('ตัวละครไม่มีสกิลนี้')
     }
-    const target = targetId ? this.getToken(targetId) : null
-
-    // non-damaging skills: spend EP and narrate (GM adjudicates), healing skills restore HP
-    if (skill && (skill.kind === 'support' || skill.kind === 'passive')) {
-      if (skill.kind === 'passive') fail('สกิลติดตัวทำงานอัตโนมัติ ไม่ต้องกดใช้')
-      const cost = this.spendSkill(ch, skill)
-      if (isHealingSkill(skill)) {
-        const who = target ?? attacker
-        const d = deriveCharacter(ch)
-        const r = this.roll(skillDamageDice(skill, d.primaryMod))
-        const amount = Math.max(1, r.total)
-        this.applyHp(who, who.hp + amount)
-        return this.pushLog({
-          type: 'action', from: attacker.name, text: `💚 ${attacker.name} ใช้ ${skill.name} รักษา ${who.name} +${amount} HP`,
-          detail: `${r.text} · -${cost} EP`,
-          card: {
-            kind: 'heal', title: skill.name, actor: attacker.name, target: who.name, tier: skill.tier, cost,
-            effect: skill.effect, amount: { total: amount, detail: r.text }
-          },
-          dice: diceFaces(r),
-          ...this.secrecy([attacker, who], pid)
-        })
+    const radius = tactical ? skillRadius(skill) : 0
+    const support = skill?.kind === 'support'
+    if (skill?.kind === 'passive') fail('สกิลติดตัวทำงานอัตโนมัติ ไม่ต้องกดใช้')
+    let targets = [targetId ? this.getToken(targetId) : null]
+    let coverOrigin = attacker
+    if (tactical) {
+      const visible = this.isGm(pid) ? this.state.tokens : this.viewFor(pid).tokens
+      const range = attackCells(map, walls, attacker, skill)
+      if (radius) {
+        if (!Number.isInteger(center?.x) || !Number.isInteger(center?.y) || !range.has(cellKey(center.x, center.y))) {
+          fail('เลือกช่องศูนย์กลางที่อยู่ในระยะ')
+        }
+        const area = skillArea(map, walls, center, radius)
+        targets = Object.values(this.state.tokens).filter(token => visible[token.id] && canTargetAttack(attacker, token, skill, area))
+        if (!targets.length) fail('ไม่มีเป้าหมายในพื้นที่สกิล')
+        coverOrigin = { ...center, size: 1 }
+      } else if (!targets[0] || !visible[targets[0].id] || !canTargetAttack(attacker, targets[0], skill, range)) {
+        fail('เลือกเป้าหมายที่อยู่ในระยะและมองเห็นได้')
       }
-      return this.pushLog({
-        type: 'action', from: attacker.name, text: `✨ ${attacker.name} ใช้ ${skill.name}${target ? ` กับ ${target.name}` : ''}`,
-        detail: `${skill.effect} · -${cost} EP (GM ตัดสินผล)`,
-        card: { kind: 'effect', title: skill.name, actor: attacker.name, target: target?.name ?? null, tier: skill.tier, cost, effect: skill.effect },
-        ...this.secrecy([attacker, target], pid)
-      })
     }
-
-    if (!target) fail('เลือกเป้าหมายก่อน')
-    if (target.id === attacker.id) fail('โจมตีตัวเองไม่ได้')
+    if (!support) {
+      if (!targets[0]) fail('เลือกเป้าหมายก่อน')
+      if (targets[0].id === attacker.id) fail('โจมตีตัวเองไม่ได้')
+    }
     const cost = skill ? this.spendSkill(ch, skill) : 0
-    const prof = this.attackProfile(attacker, skill)
-    const atk = this.roll(`1d20${prof.bonus ? fmtMod(prof.bonus) : ''}`)
-    const nat = naturalD20(atk)
-    const crit = nat === 20
-    const hit = nat !== 1 && (crit || atk.total >= target.ac)
-    let dmgText = ''
-    let dmg = 0
-    let dmgRoll = null
-    if (hit) {
-      dmgRoll = this.roll(prof.dmg, { crit })
-      dmg = Math.max(1, dmgRoll.total)
-      this.applyHp(target, target.hp - dmg)
-      dmgText = `${dmgRoll.text} = ${dmg}`
+    if (combat.active) combat.actionUsed = true
+    let result
+    for (let i = 0; i < targets.length; i++) {
+      result = this.resolveAttackTarget(attacker, targets[i], ch, skill, i === 0 ? cost : 0, pid, coverOrigin, radius)
     }
-    const outcome = crit ? 'crit' : hit ? 'hit' : nat === 1 ? 'fumble' : 'miss'
-    const verdict = { crit: '💥 คริติคอล!', hit: '🎯 โดน', fumble: '❌ พลาดอย่างแรง', miss: '🛡️ พลาด' }[outcome]
-    return this.pushLog({
-      type: 'action',
-      from: attacker.name,
-      text: `⚔️ ${attacker.name} → ${target.name} (${prof.label}) ${verdict}${hit ? ` ${dmg} ดาเมจ` : ''}`,
-      detail: `ทอย ${atk.text} = ${atk.total} vs AC ${target.ac}${dmgText ? ` · ดาเมจ ${dmgText}` : ''}${cost ? ` · -${cost} EP` : ''}`,
-      card: {
-        kind: skill ? 'skill' : 'attack', title: prof.label, actor: attacker.name, target: target.name,
-        tier: skill?.tier ?? null, cost, effect: skill?.effect ?? null, outcome,
-        roll: { total: atk.total, detail: atk.text, nat, vs: target.ac },
-        damage: dmgRoll ? { total: dmg, detail: dmgRoll.text } : null
-      },
-      dice: diceFaces([atk, dmgRoll].filter(Boolean)),
-      ...this.secrecy([attacker, target], pid)
-    })
+    return result
   },
 
   'combat:start' () {
+    if (this.state.combat.active) fail('กำลังอยู่ในการต่อสู้')
     const tokens = Object.values(this.state.tokens).filter(t => !t.down)
     if (!tokens.length) fail('ไม่มีโทเคนบนแผนที่')
     const order = tokens.map(t => {
@@ -732,9 +866,61 @@ const ACTIONS = {
   },
 
   'scene:set' (pid, { title, text, islandId, theme }) {
-    this.state.scene = { title: str(title, 80), text: str(text, 3000), islandId: str(islandId, 10) || null }
+    this.state.scene = { ...this.state.scene, title: str(title, 80), text: str(text, 3000), islandId: str(islandId, 10) || null, announcementId: uid('scene') }
     if (theme && MAP_THEMES[theme]) this.state.map.theme = theme
     this.pushLog({ type: 'narration', from: 'GM', text: `📜 ${this.state.scene.title}${this.state.scene.text ? '\n' + this.state.scene.text : ''}` })
+  },
+
+  'scene:objective:set' (pid, { title, total }) {
+    const previous = this.state.scene.objective
+    const progress = previous?.title === str(title, 120) ? previous.progress : 0
+    this.state.scene.objective = sceneObjective({ title, total, progress })
+  },
+
+  'scene:objective:step' (pid, { delta }) {
+    const objective = this.state.scene.objective
+    if (!objective || (delta !== -1 && delta !== 1)) return
+    objective.progress = clampInt(objective.progress + delta, 0, objective.total)
+  },
+
+  'scene:point:add' (pid, { title, x, y, doorId }) {
+    const { map, scene, walls } = this.state
+    if (map.ready === false || !onMap({ x, y }, map)) fail('เลือกช่องบนแผนที่ก่อน')
+    title = str(title, 80)
+    if (!title) fail('กรุณาตั้งชื่อจุดโต้ตอบ')
+    if (scene.points.length >= 30) fail('วางได้สูงสุด 30 จุด')
+    if (scene.points.some(p => p.x === x && p.y === y)) fail('ช่องนี้มีจุดโต้ตอบแล้ว')
+    if (doorId && !walls.some(w => w.id === doorId && w.door && distanceToWall(x + .5, y + .5, w) <= .71)) fail('วางจุดในช่องติดประตูที่เลือก')
+    const id = uid('point')
+    scene.points.push({ id, title, x, y, doorId: doorId || null, done: false })
+    return { id }
+  },
+
+  'scene:point:remove' (pid, { id }) {
+    this.state.scene.points = this.state.scene.points.filter(p => p.id !== id)
+  },
+
+  'scene:point:use' (pid, { id, tokenId }) {
+    const { combat, scene, map, walls } = this.state
+    const token = this.getToken(tokenId)
+    if (!this.canControlToken(pid, token) || token.down) fail('ตัวละครนี้โต้ตอบไม่ได้')
+    if (!combat.active || combat.order[combat.turn]?.tokenId !== tokenId) fail('โต้ตอบได้ในเทิร์นของตัวเอง')
+    if (combat.actionUsed) fail('ใช้ Action ของเทิร์นนี้แล้ว')
+    const point = this.viewFor(pid).scene.points.find(p => p.id === id)
+    if (!point || point.done) fail('จุดนี้ใช้ไม่ได้แล้ว')
+    if (!attackCells(map, walls, token, null).has(cellKey(point.x, point.y))) fail('ต้องอยู่ในระยะ 1 ช่องและไม่มีสิ่งกีดขวาง')
+    if (point.doorId) {
+      const door = walls.find(w => w.id === point.doorId && w.door)
+      if (!door) fail('ไม่พบประตูที่เชื่อมไว้')
+      door.open = true
+      door.locked = false
+      this.wallsChanged()
+    }
+    point.done = true
+    combat.actionUsed = true
+    if (scene.objective) scene.objective.progress = Math.min(scene.objective.total, scene.objective.progress + 1)
+    this.system(`✦ ${token.name} · ${point.title}`)
+    return { id }
   },
 
   narrate (pid, { text }) {
@@ -756,6 +942,7 @@ const ACTIONS = {
       m.originY = clampInt(originY ?? m.originY ?? 0, 0, Math.max(0, artwork.rows - m.rows))
     }
     if (m.cols !== before.cols || m.rows !== before.rows) {
+      this.state.scene.points = this.state.scene.points.filter(p => onMap(p, m))
       m.terrain = terrainWithin(m.terrain, m.cols, m.rows)
       this.state.fog.revealed = resizeFog(this.state.fog.revealed, before.cols, before.rows, m.cols, m.rows)
       const inside = w => Math.max(w.x1, w.x2) <= m.cols && Math.max(w.y1, w.y2) <= m.rows
@@ -780,6 +967,7 @@ const ACTIONS = {
     const { cols, rows } = mapArtworkSize(map)
     ACTIONS['map:set'].call(this, pid, { cols, rows })
     map.terrain = {}
+    this.state.scene.points = []
   },
 
   'map:upload' (pid, { mime, data, width, height, cellPixels } = {}) {
@@ -798,6 +986,7 @@ const ACTIONS = {
     map.imageGrid = true
     ACTIONS['map:set'].call(this, pid, { cols: size.cols, rows: size.rows })
     map.terrain = {}
+    this.state.scene.points = []
     this.system('🗺️ GM อัปโหลดแผนที่ใหม่')
   },
 
@@ -806,6 +995,7 @@ const ACTIONS = {
     if (!map.artwork) fail('เลือกภาพแผนที่ก่อนกำหนดเขตเล่น')
     if (![cols, rows, originX, originY].every(Number.isInteger)) fail('กรอบพื้นที่เล่นไม่ถูกต้อง')
     map.areaLocked = true
+    if (originX !== (map.originX ?? 0) || originY !== (map.originY ?? 0)) this.state.scene.points = []
     ACTIONS['map:set'].call(this, pid, { cols, rows, originX, originY })
   },
 
@@ -853,7 +1043,7 @@ const ACTIONS = {
         const d = deriveCharacter(ch)
         ch.hp = d.maxHp
         ch.ep = d.maxEp
-        for (const t of Object.values(this.state.tokens)) if (t.characterId === ch.id) Object.assign(t, { maxHp: d.maxHp, hp: d.maxHp, ac: d.ac })
+        this.syncFormStats(ch)
         this.system(`🆙 ${ch.name} เลื่อนเป็นเลเวล ${newLevel}!`)
       }
     }
@@ -881,7 +1071,7 @@ const ACTIONS = {
   }
 }
 
-for (const k of ['combat:start', 'combat:end', 'scene:set', 'narrate', 'map:set', 'rest', 'xp:award',
+for (const k of ['combat:start', 'combat:end', 'scene:set', 'scene:objective:set', 'scene:objective:step', 'scene:point:add', 'scene:point:remove', 'narrate', 'map:set', 'rest', 'xp:award',
   'gm:transfer', 'room:rename', 'room:export', 'room:import', 'terrain:preset', 'terrain:paint', 'map:play-area', 'map:upload']) ACTIONS[k].gmOnly = true
 
 Object.assign(ACTIONS, tokenActions, gmActions, fogActions, wallActions)

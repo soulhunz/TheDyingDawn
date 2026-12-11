@@ -8,20 +8,56 @@
     >
     <div
       v-show="!selectingArea" ref="boardRef" class="board"
-      :class="{ painting: Boolean(fogMode || wallMode || terrainMode), 'terrain-painting': terrainMode, 'pan-tool': panTool, panning: isPanning }"
+      :class="{ painting: Boolean(fogMode || wallMode || terrainMode), 'terrain-painting': terrainMode, 'pan-tool': panTool, panning: isPanning, 'choosing-cell': walkPreviewEnabled || placing, 'placing-token': placing, 'invalid-placement': placing && placementHover && !validPlacementHover }"
       :style="{
         width: `${map.cols * cell}px`, height: `${map.rows * cell}px`,
         left: `${(croppedArea ? 0 : origin.x) * cell}px`, top: `${(croppedArea ? 0 : origin.y) * cell}px`,
         backgroundImage: boardImage,
         backgroundSize: `${cell}px ${cell}px`
       }"
-      @click.self="onBoardClick"
+      @pointermove="hoverBoardCell"
+      @pointerleave="clearBoardHover"
       @pointerdown="onBoardPointerDown"
       @contextmenu.prevent="wallStart = null"
     >
       <canvas ref="terrainRef" class="terrain-layer" :width="map.cols * TERRAIN_PIXELS" :height="map.rows * TERRAIN_PIXELS" />
       <canvas v-show="fog.enabled" ref="fogRef" class="fog-layer" :width="map.cols" :height="map.rows" />
       <canvas v-show="lighting.enabled" ref="visionRef" class="fog-layer vision-layer" :width="map.cols" :height="map.rows" />
+      <q-btn v-for="point in scenePoints" :key="point.id" class="scene-point"
+        :class="{ 'no-pointer-events': placingPoint || placing || aiming || walkPreviewEnabled || fogMode || terrainMode || wallMode || panTool }"
+        :style="{ left: `${(point.x + .8) * cell}px`, top: `${(point.y + .2) * cell}px` }"
+        dense round size="sm" :color="point.done ? 'positive' : 'primary'" :icon="point.done ? 'check' : 'flag'"
+        :aria-label="point.title" @pointerdown.stop @click.stop="emit('select-point', point.id)">
+        <q-tooltip>{{ point.title }}<template v-if="point.done"> · สำเร็จ</template></q-tooltip>
+      </q-btn>
+      <svg v-if="placing" class="walk-overlay" :viewBox="`0 0 ${map.cols} ${map.rows}`" aria-hidden="true">
+        <path class="placement-cells" :d="placementGridPath" />
+        <rect v-if="placementHover" class="placement-hover" :class="{ 'placement-hover-invalid': !validPlacementHover }"
+          :x="placementHover.x + .05" :y="placementHover.y + .05" width=".9" height=".9" rx=".12" />
+        <rect v-if="placementSelection" class="placement-selected" :class="{ 'placement-hover-invalid': !validPlacementSelection }"
+          :x="placementSelection.x + .05" :y="placementSelection.y + .05" width=".9" height=".9" rx=".12" />
+      </svg>
+      <div v-if="placing && placementSelection" class="token placement-ghost"
+        :style="tokenStyle({ ...placementSelection, size: 1 })" aria-hidden="true">
+        <div class="token-face token-base" :style="{ background: placing.color }" />
+        <div class="token-profile" :style="{ '--token-color': placing.color }">
+          <img v-if="characterPortrait(placing)" :src="characterPortrait(placing)" alt="">
+          <span v-else>{{ initials(placing.name) }}</span>
+        </div>
+      </div>
+      <svg v-if="reachable.size" class="walk-overlay" :viewBox="`0 0 ${map.cols} ${map.rows}`" aria-hidden="true">
+        <rect v-for="[key, step] in reachable" :key="key" class="walk-cell"
+          :x="step.x + .06" :y="step.y + .06" width=".88" height=".88" rx=".12" />
+        <polyline v-if="previewRoute.length" class="walk-path" :points="routePoints" />
+        <rect v-if="walkTarget && previewRoute.length" class="walk-destination" :x="walkTarget.x + .03" :y="walkTarget.y + .03"
+          :width="sizeOf(walkToken) - .06" :height="sizeOf(walkToken) - .06" rx=".12" />
+      </svg>
+      <svg v-if="aiming" class="walk-overlay" :viewBox="`0 0 ${map.cols} ${map.rows}`" aria-hidden="true">
+        <rect v-for="key in attackCells" :key="key" class="attack-cell"
+          :x="Number(key.split(',')[0]) + .06" :y="Number(key.split(',')[1]) + .06" width=".88" height=".88" rx=".12" />
+        <rect v-for="key in effectCells" :key="`effect-${key}`" class="skill-effect-cell"
+          :x="Number(key.split(',')[0]) + .06" :y="Number(key.split(',')[1]) + .06" width=".88" height=".88" rx=".12" />
+      </svg>
       <svg class="wall-layer" :class="{ erasing: wallMode === 'erase' }" :width="map.cols * cell" :height="map.rows * cell">
         <g v-for="w in walls" :key="w.id">
           <line
@@ -54,7 +90,8 @@
         class="token"
         :class="{
           selected: t.id === selectedId, target: t.id === targetId, current: t.id === currentId,
-          down: t.down, hidden: t.hidden, mine: draggable(t), dragging: drag?.id === t.id
+          'attack-eligible': aiming && eligibleTargets.has(t.id),
+          down: t.down, hidden: t.hidden, mine: canWalk(t), 'top-cell': t.y === 0
         }"
         :style="tokenStyle(t)"
         @pointerdown.stop="onPointerDown($event, t)"
@@ -63,8 +100,8 @@
         <template v-if="characters[t.characterId]">
           <div class="token-face token-base" :style="{ background: t.color }" aria-hidden="true" />
           <button type="button" class="token-profile" :style="{ '--token-color': t.color }"
-            :aria-label="`ดูข้อมูล ${t.name}`" @pointerdown.left.stop
-            @click.stop="emit('view-character', characters[t.characterId])">
+            :aria-label="aiming ? `เลือกเป้าหมาย ${t.name}` : `ดูข้อมูล ${t.name}`" @pointerdown.left.stop
+            @click.stop="aiming ? emit('target', t.id) : emit('view-character', characters[t.characterId])">
             <img v-if="characterPortrait(characters[t.characterId])" :src="characterPortrait(characters[t.characterId])" alt="" draggable="false">
             <span v-else>{{ initials(t.name) }}</span>
           </button>
@@ -78,6 +115,7 @@
         <q-icon v-if="t.locked" name="lock" class="lock-icon" size="12px" />
         <q-tooltip anchor="top middle" self="bottom middle" :delay="400">
           {{ t.name }} · HP {{ t.hp }}/{{ t.maxHp }} · AC {{ t.ac }}
+          <span v-if="canWalk(t)"><br>คลิกฐานเพื่อเลือกเดิน</span>
           <span v-if="t.conditions?.length"><br>{{ t.conditions.join(', ') }}</span>
         </q-tooltip>
       </div>
@@ -85,6 +123,20 @@
       <div v-if="selectingArea && areaDraft" class="area-preview" :style="areaPreviewStyle" />
     </div>
   </div>
+    <div v-if="placing" class="walk-confirm dawn-panel">
+      <span>{{ placementSelection ? `วาง ${placing.name}` : `เลือกช่องว่างเพื่อวาง ${placing.name}` }}</span>
+      <span v-if="placementDisplayCell" class="text-caption" :class="validPlacementDisplay ? 'text-primary' : 'text-negative'">
+        คอลัมน์ {{ placementDisplayCell.x + 1 }} · แถว {{ placementDisplayCell.y + 1 }}{{ validPlacementDisplay ? '' : ' · วางไม่ได้' }}
+      </span>
+      <q-btn flat dense no-caps label="ยกเลิก" :disable="placingBusy" @click="emit('cancel-place')" />
+      <q-btn unelevated dense no-caps color="primary" icon="check" label="ยืนยันการวาง"
+        :disable="!validPlacementSelection" :loading="placingBusy" @click="confirmPlacement" />
+    </div>
+    <div v-else-if="walkTarget && previewRoute.length" class="walk-confirm dawn-panel">
+      <span>ใช้ระยะ {{ previewCost }} ช่อง · เหลือ {{ walkAllowance - previewCost }}</span>
+      <q-btn flat dense no-caps label="ยกเลิก" :disable="walking" @click="walkTarget = null" />
+      <q-btn unelevated dense no-caps color="primary" icon="check" label="ยืนยันการเดิน" :loading="walking" @click="confirmRoute" />
+    </div>
     <Teleport v-if="toolRail" :to="toolRail">
       <div class="map-controls" role="group" aria-label="เครื่องมือแผนที่">
       <template v-if="selectingArea">
@@ -97,6 +149,14 @@
       </template>
         <template v-else>
             <template v-if="isGm">
+              <q-btn flat dense round icon="block" size="sm" :color="terrainMode === 'blocked' ? 'primary' : undefined"
+                aria-label="ระบายช่องห้ามเดิน" @click="selectTerrain(terrainMode === 'blocked' ? null : 'blocked')">
+                <q-tooltip>ระบายช่องห้ามเดิน</q-tooltip>
+              </q-btn>
+              <q-btn flat dense round icon="layers_clear" size="sm" :color="terrainMode === 'erase-blocked' ? 'primary' : undefined"
+                aria-label="ลบช่องห้ามเดิน" :aria-pressed="terrainMode === 'erase-blocked'" @click="selectTerrain(terrainMode === 'erase-blocked' ? null : 'erase-blocked')">
+                <q-tooltip>ลบช่องห้ามเดิน</q-tooltip>
+              </q-btn>
               <q-btn v-if="artworkSize" flat dense round icon="my_location" size="sm" aria-label="เลือกเขตเล่นบนภาพ" @click="beginAreaSelection()">
                 <q-tooltip>เลือกเขตเล่นบนภาพ</q-tooltip>
               </q-btn>
@@ -123,7 +183,7 @@
                 <q-tooltip>ลบกำแพง/ประตู (คลิกที่เส้น)</q-tooltip>
               </q-btn>
               <q-btn
-                v-if="lighting.enabled" flat dense round size="sm" :icon="preview ? 'visibility' : 'preview'" :color="preview ? 'amber-5' : undefined"
+                v-if="lighting.enabled || fog.enabled" flat dense round size="sm" :icon="preview ? 'visibility' : 'preview'" :color="preview ? 'amber-5' : undefined"
                 @click="preview = !preview"
               >
                 <q-tooltip>{{ preview ? 'กลับเป็นมุมมอง GM' : 'ดูแบบผู้เล่น (สิ่งที่ปาร์ตี้มองเห็น)' }}</q-tooltip>
@@ -156,6 +216,7 @@
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { MAP_THEMES, initialOf } from '@/game/rules.js'
 import { characterPortrait } from '@/game/characterForms.js'
+import { canPlaceToken, cellKey, reachableCells, routeTo, walkRules, walkStepCost } from '@/game/tactics.js'
 import { TERRAIN, mapArtworkSize, mapGridLimits } from '@/game/terrain.js'
 import northernRealm from '@/assets/maps/northern-fortress.webp'
 import southernExpanse from '@/assets/maps/southern-expanse.webp'
@@ -169,11 +230,23 @@ const props = defineProps({
   toolRail: { type: Object, default: null },
   tokens: { type: Array, required: true },
   characters: { type: Object, default: () => ({}) },
+  walkAllowance: { type: Number, default: 0 },
+  walking: { type: Boolean, default: false },
+  placing: { type: Object, default: null },
+  placingBusy: { type: Boolean, default: false },
+  placingPoint: Boolean,
+  scenePoints: { type: Array, default: () => [] },
+  aiming: { type: Object, default: null },
+  areaMode: Boolean,
+  effectCells: { type: Set, default: () => new Set() },
+  attackCells: { type: Set, default: () => new Set() },
+  eligibleTargets: { type: Set, default: () => new Set() },
   selectedId: { type: String, default: null },
   targetId: { type: String, default: null },
   currentId: { type: String, default: null },
   canMove: { type: Function, required: true },
   fog: { type: Object, default: () => ({ enabled: false, revealed: '' }) },
+  previewFog: { type: String, default: '' },
   walls: { type: Array, default: () => [] },
   // cells currently seen (fog bitset format); for the GM: the whole party
   vision: { type: String, default: '' },
@@ -182,7 +255,7 @@ const props = defineProps({
   // blob URL of a GM-uploaded map image (map.artwork === 'custom')
   customArtworkUrl: { type: String, default: null }
 })
-const emit = defineEmits(['select', 'target', 'view-character', 'move', 'clear', 'fog', 'terrain', 'play-area', 'wall', 'wall-remove', 'door', 'door-lock'])
+const emit = defineEmits(['select', 'target', 'view-character', 'walk', 'place-character', 'cancel-place', 'cancel-aim', 'area-hover', 'area-center', 'clear', 'fog', 'terrain', 'play-area', 'wall', 'wall-remove', 'door', 'door-lock', 'place-point', 'select-point', 'cancel-point'])
 
 const TERRAIN_PIXELS = 12
 const MIN_CELL = 0.5
@@ -193,7 +266,11 @@ const terrainRef = ref(null)
 const fogRef = ref(null)
 const visionRef = ref(null)
 const cell = ref(48)
-const drag = ref(null)
+const walkTarget = ref(null)
+const hoverCell = ref(null)
+const placementHover = ref(null)
+const placementSelection = ref(null)
+let boardTap = null
 const fogMode = ref(null) // null | 'reveal' | 'hide'
 const terrainMode = ref(null)
 const panTool = ref(false)
@@ -209,7 +286,8 @@ const wallStart = ref(null)
 const wallHover = ref(null)
 // GM: draw the map as the party sees it
 const preview = ref(false)
-const asPlayer = computed(() => !props.isGm || (preview.value && props.lighting.enabled))
+const asPlayer = computed(() => !props.isGm || preview.value)
+const fogRevealed = computed(() => preview.value && props.isGm ? (props.previewFog || props.fog.revealed) : props.fog.revealed)
 // cells painted locally but not yet confirmed by the server: { reveal, cells: Map, done }
 let paint = null
 
@@ -254,14 +332,71 @@ const sizeOf = t => t.size ?? 1
 
 // players only receive what they can see; the GM preview hides the rest locally
 const shownTokens = computed(() => {
-  if (!props.isGm || !preview.value || !props.lighting.enabled) return props.tokens
+  if (!props.isGm || !preview.value) return props.tokens
   const { cols, rows } = props.map
-  const seen = decodeFog(props.vision, cols, rows)
-  const fogBits = props.fog.enabled ? decodeFog(props.fog.revealed, cols, rows) : null
+  const seen = props.lighting.enabled ? decodeFog(props.vision, cols, rows) : null
+  const fogBits = props.fog.enabled ? decodeFog(fogRevealed.value, cols, rows) : null
   return props.tokens.filter(t => t.kind === 'pc' || t.ownerId || (!t.hidden &&
-    (!fogBits || isAreaRevealed(fogBits, cols, t.x, t.y, sizeOf(t))) && isAreaRevealed(seen, cols, t.x, t.y, sizeOf(t))))
+    (!fogBits || isAreaRevealed(fogBits, cols, t.x, t.y, sizeOf(t))) && (!seen || isAreaRevealed(seen, cols, t.x, t.y, sizeOf(t)))))
 })
-const draggable = t => props.canMove(t) && (props.isGm || !t.locked)
+const canWalk = t => props.canMove(t) && !t.down && (props.isGm || !t.locked)
+const walkToken = computed(() => shownTokens.value.find(t => t.id === props.selectedId))
+const validPlacementHover = computed(() => placementHover.value &&
+  canPlaceToken(props.map, shownTokens.value, placementHover.value))
+const validPlacementSelection = computed(() => placementSelection.value &&
+  canPlaceToken(props.map, shownTokens.value, placementSelection.value))
+const placementDisplayCell = computed(() => placementSelection.value ?? placementHover.value)
+const validPlacementDisplay = computed(() => placementSelection.value ? validPlacementSelection.value : validPlacementHover.value)
+const placementGridPath = computed(() => {
+  if (!props.placing) return ''
+  const paths = []
+  for (let y = 0; y < props.map.rows; y++) {
+    let start = -1
+    for (let x = 0; x <= props.map.cols; x++) {
+      if (canPlaceToken(props.map, shownTokens.value, { x, y })) {
+        if (start < 0) start = x
+      } else if (start >= 0) {
+        paths.push(`M${start + .025} ${y + .06}h${x - start - .05}v.88h-${x - start - .05}z`)
+        start = -1
+      }
+    }
+  }
+  return paths.join('')
+})
+watch([() => props.placing?.id, () => props.placingPoint], ([id, placingPoint]) => {
+  placementHover.value = null
+  placementSelection.value = null
+  if (!id && !placingPoint) return
+  if (selectingArea.value) cancelAreaSelection()
+  panTool.value = false
+  fogMode.value = null
+  terrainMode.value = null
+  wallMode.value = null
+  wallStart.value = null
+})
+const walkPreviewEnabled = computed(() => walkToken.value && canWalk(walkToken.value) && props.walkAllowance > 0 &&
+  !(props.aiming || props.placing || panTool.value || fogMode.value || wallMode.value || terrainMode.value || selectingArea.value))
+const reachable = computed(() => {
+  if (!walkPreviewEnabled.value) return new Map()
+  const token = walkToken.value
+  return reachableCells(token, props.walkAllowance, walkRules({ map: props.map, walls: props.walls, tokens: shownTokens.value, token }),
+    step => walkStepCost(props.map, token, step))
+})
+const previewStep = computed(() => {
+  const target = walkTarget.value ?? hoverCell.value
+  return target ? reachable.value.get(cellKey(target.x, target.y)) : null
+})
+const previewRoute = computed(() => routeTo(previewStep.value))
+const previewCost = computed(() => previewStep.value?.distance ?? 0)
+const routePoints = computed(() => {
+  if (!walkToken.value) return ''
+  const center = sizeOf(walkToken.value) / 2
+  return [walkToken.value, ...previewRoute.value].map(({ x, y }) => `${x + center},${y + center}`).join(' ')
+})
+watch([() => walkToken.value?.id, () => walkToken.value?.x, () => walkToken.value?.y, walkPreviewEnabled], () => {
+  walkTarget.value = null
+  hoverCell.value = null
+})
 
 function initials (name) {
   const s = String(name ?? '?').trim()
@@ -275,9 +410,8 @@ function hpColor (t) {
 }
 
 function tokenStyle (t) {
-  const pos = drag.value?.id === t.id ? drag.value : t
   const px = cell.value * sizeOf(t)
-  return { width: `${px}px`, height: `${px}px`, fontSize: `${Math.min(2, sizeOf(t))}em`, transform: `translate(${pos.x * cell.value}px, ${pos.y * cell.value}px)` }
+  return { width: `${px}px`, height: `${px}px`, fontSize: `${Math.min(2, sizeOf(t))}em`, transform: `translate(${t.x * cell.value}px, ${t.y * cell.value}px)` }
 }
 
 function cellFromEvent (e) {
@@ -290,37 +424,22 @@ function cellFromEvent (e) {
 }
 
 function onPointerDown (e, t) {
-  if (e.button !== 0 || fogMode.value) return
+  if (e.button !== 0 || fogMode.value || props.placing) return
+  if (props.placingPoint) {
+    emit('place-point', cellFromEvent(e))
+    return
+  }
+  if (props.aiming) {
+    if (props.areaMode) emit('area-center', cellFromEvent(e))
+    else if (props.eligibleTargets.has(t.id)) emit('target', t.id)
+    return
+  }
   // clicking another token while one of mine is selected = choose target
   if (props.selectedId && props.selectedId !== t.id && !props.canMove(t)) {
     emit('target', t.id)
     return
   }
   emit('select', t.id)
-  if (!draggable(t)) return
-  const el = e.currentTarget
-  el.setPointerCapture(e.pointerId)
-  const start = cellFromEvent(e)
-  const grab = { x: start.x - t.x, y: start.y - t.y }
-  const size = sizeOf(t)
-  drag.value = { id: t.id, x: t.x, y: t.y, moved: false }
-  const move = ev => {
-    const c = cellFromEvent(ev)
-    const x = Math.min(props.map.cols - size, Math.max(0, c.x - grab.x))
-    const y = Math.min(props.map.rows - size, Math.max(0, c.y - grab.y))
-    if (x !== drag.value.x || y !== drag.value.y) drag.value = { ...drag.value, x, y, moved: true }
-  }
-  const up = () => {
-    el.removeEventListener('pointermove', move)
-    el.removeEventListener('pointerup', up)
-    el.removeEventListener('pointercancel', up)
-    const d = drag.value
-    drag.value = null
-    if (d?.moved && (d.x !== t.x || d.y !== t.y)) emit('move', { id: t.id, x: d.x, y: d.y })
-  }
-  el.addEventListener('pointermove', move)
-  el.addEventListener('pointerup', up)
-  el.addEventListener('pointercancel', up)
 }
 
 function zoomSize (direction, step) {
@@ -388,14 +507,16 @@ function drawTerrain (draft) {
   ctx.clearRect(0, 0, canvas.width, canvas.height)
   for (const [key, kind] of Object.entries(tiles)) {
     const tile = TERRAIN[kind]
-    if (!tile) continue
+    const blocked = kind === 'blocked'
+    if (!tile || (blocked && asPlayer.value)) continue
     const [x, y] = key.split(',').map(Number)
     ctx.fillStyle = tile.color
-    ctx.globalAlpha = 0.28
+    ctx.globalAlpha = blocked ? 0.22 : 0.28
     ctx.fillRect(x * TERRAIN_PIXELS, y * TERRAIN_PIXELS, TERRAIN_PIXELS, TERRAIN_PIXELS)
     ctx.save()
     ctx.translate(x * TERRAIN_PIXELS, y * TERRAIN_PIXELS)
     ctx.scale(TERRAIN_PIXELS / 24, TERRAIN_PIXELS / 24)
+    ctx.fillStyle = blocked ? '#ff9189' : tile.color
     ctx.globalAlpha = 0.9
     ctx.fill(terrainPaths[kind])
     ctx.restore()
@@ -417,9 +538,9 @@ function drawFog () {
   if (!cv || !props.fog.enabled) return
   const ctx = cv.getContext('2d')
   const { cols, rows } = props.map
-  const bits = decodeFog(props.fog.revealed, cols, rows)
+  const bits = decodeFog(fogRevealed.value, cols, rows)
   ctx.clearRect(0, 0, cv.width, cv.height)
-  ctx.fillStyle = asPlayer.value ? 'rgba(8, 6, 5, 0.95)' : 'rgba(0, 0, 0, 0.45)'
+  ctx.fillStyle = asPlayer.value ? '#080605' : 'rgba(0, 0, 0, 0.45)'
   for (let y = 0; y < rows; y++) {
     for (let x = 0; x < cols; x++) {
       let revealed = getCell(bits, cols, x, y) === 1
@@ -439,7 +560,7 @@ function drawVision () {
   if (!props.lighting.enabled) return
   const { cols, rows } = props.map
   const seen = decodeFog(props.vision, cols, rows)
-  const fogBits = props.fog.enabled ? decodeFog(props.fog.revealed, cols, rows) : null
+  const fogBits = props.fog.enabled ? decodeFog(fogRevealed.value, cols, rows) : null
   ctx.fillStyle = asPlayer.value ? 'rgba(4, 3, 8, 0.78)' : 'rgba(30, 10, 60, 0.28)'
   for (let y = 0; y < rows; y++) {
     for (let x = 0; x < cols; x++) {
@@ -534,6 +655,11 @@ function onSurfacePointerDown (e) {
 }
 
 function onSurfacePointerUp (e) {
+  if (boardTap?.id === e.pointerId) {
+    const tap = boardTap
+    boardTap = null
+    if (!isPanning.value && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 5) onBoardTap(e)
+  }
   if (selectingArea.value && pan?.id === e.pointerId && pan.placeArea && !isPanning.value) {
     const point = surfaceCell(e)
     const { cols, rows } = areaDraft.value
@@ -544,6 +670,7 @@ function onSurfacePointerUp (e) {
 }
 
 function onSurfacePointerCancel (e) {
+  if (boardTap?.id === e.pointerId) boardTap = null
   if (areaDrag.value?.id === e.pointerId) areaDrag.value = null
   endPan(e)
 }
@@ -604,9 +731,49 @@ function endPan (e) {
   isPanning.value = false
 }
 
-function onBoardClick () {
-  if (!skipBoardClick && !panTool.value && !fogMode.value && !wallMode.value && !terrainMode.value) emit('clear')
+function onBoardTap (event) {
+  if (props.placingPoint) {
+    emit('place-point', cellFromEvent(event))
+    return
+  }
+  if (props.aiming) {
+    if (props.areaMode) emit('area-center', cellFromEvent(event))
+    return
+  }
+  if (!skipBoardClick && !panTool.value && !fogMode.value && !wallMode.value && !terrainMode.value && !props.walking) {
+    const target = cellFromEvent(event)
+    if (props.placing) {
+      if (!props.placingBusy && canPlaceToken(props.map, shownTokens.value, target)) placementSelection.value = target
+    }
+    else if (reachable.value.has(cellKey(target.x, target.y))) walkTarget.value = target
+    else if (walkTarget.value) walkTarget.value = null
+    else if (!walkPreviewEnabled.value) emit('clear')
+  }
   skipBoardClick = false
+}
+
+function hoverBoardCell (event) {
+  if (props.areaMode && !isPanning.value) emit('area-hover', cellFromEvent(event))
+  if (props.placing && !isPanning.value) placementHover.value = cellFromEvent(event)
+  if (!isPanning.value && walkPreviewEnabled.value && !walkTarget.value) hoverCell.value = cellFromEvent(event)
+}
+
+function clearBoardHover () {
+  if (props.areaMode) emit('area-hover', null)
+  hoverCell.value = null
+  placementHover.value = null
+}
+
+function confirmPlacement () {
+  if (props.placing && !props.placingBusy && validPlacementSelection.value) {
+    emit('place-character', placementSelection.value)
+  }
+}
+
+function confirmRoute () {
+  if (props.walking || !walkTarget.value || !previewRoute.value.length) return
+  const { id, x, y } = walkToken.value
+  emit('walk', { id, from: { x, y }, path: previewRoute.value })
 }
 
 function onWallClick (w) {
@@ -622,6 +789,11 @@ function wallTitle (w) {
 
 function onKey (e) {
   if (e.key === 'Escape') {
+    emit('cancel-point')
+    if (props.aiming) emit('cancel-aim')
+    if (props.placing) emit('cancel-place')
+    walkTarget.value = null
+    hoverCell.value = null
     if (selectingArea.value) cancelAreaSelection()
     panTool.value = false
     if (terrainMode.value) terrainMode.value = null
@@ -638,13 +810,17 @@ function onBoardPointerDown (e) {
     return
   }
   if ((!fogMode.value && !terrainMode.value) || !props.isGm) {
+    boardTap = { id: e.pointerId, x: e.clientX, y: e.clientY }
+    e.currentTarget.setPointerCapture(e.pointerId)
     startPan(e)
     return
   }
   const el = boardRef.value
   el.setPointerCapture(e.pointerId)
   const paintingTerrain = Boolean(terrainMode.value)
-  const current = { kind: terrainMode.value === 'erase' ? null : terrainMode.value, reveal: fogMode.value === 'reveal', cells: new Map(), done: false }
+  const eraseBlocked = terrainMode.value === 'erase-blocked'
+  const kind = eraseBlocked || terrainMode.value === 'erase' ? null : terrainMode.value
+  const current = { kind, reveal: fogMode.value === 'reveal', cells: new Map(), done: false }
   if (!paintingTerrain) paint = current
   const r = Math.floor(brush.value / 2)
   const add = ev => {
@@ -653,7 +829,10 @@ function onBoardPointerDown (e) {
       for (let dx = -r; dx <= r; dx++) {
         const x = c.x + dx
         const y = c.y + dy
-        if (x >= 0 && y >= 0 && x < props.map.cols && y < props.map.rows) current.cells.set(`${x},${y}`, [x, y])
+        if (x < 0 || y < 0 || x >= props.map.cols || y >= props.map.rows) continue
+        const key = `${x},${y}`
+        if (eraseBlocked && props.map.terrain?.[key] !== 'blocked') continue
+        current.cells.set(key, [x, y])
       }
     }
     if (paintingTerrain) drawTerrain(current)
@@ -679,16 +858,16 @@ function onBoardPointerDown (e) {
   el.addEventListener('pointercancel', up)
 }
 
-watch(() => props.fog.revealed, () => {
+watch(fogRevealed, () => {
   if (paint?.done) paint = null
   drawFog()
 })
 watch([() => props.fog.enabled, () => props.isGm, () => props.map.cols, () => props.map.rows, cell, asPlayer], () => nextTick(drawFog))
 watch(() => props.fog.enabled, on => { if (!on) fogMode.value = null })
-watch([() => props.vision, () => props.lighting.enabled, () => props.fog.revealed, () => props.fog.enabled,
+watch([() => props.vision, () => props.lighting.enabled, fogRevealed, () => props.fog.enabled,
   () => props.map.cols, () => props.map.rows, cell, asPlayer], () => nextTick(drawVision))
 watch(fogMode, m => { if (m) { wallMode.value = null; terrainMode.value = null } })
-watch([() => props.map.terrain, () => props.map.cols, () => props.map.rows], () => nextTick(() => drawTerrain()))
+watch([() => props.map.terrain, () => props.map.cols, () => props.map.rows, asPlayer], () => nextTick(() => drawTerrain()))
 watch(artworkSize, artwork => {
   if (selectingArea.value) cancelAreaSelection()
   if (artwork) nextTick(fitMap)
@@ -776,6 +955,9 @@ onBeforeUnmount(() => {
   box-shadow: inset 0 0 0 1px #e5b46b80;
   &.painting { cursor: crosshair; }
   &.panning { cursor: grabbing; }
+  &.choosing-cell:not(.panning) { cursor: crosshair; }
+  &.invalid-placement:not(.panning) { cursor: not-allowed; }
+  &.placing-token .token, &.placing-token .wall-hit { pointer-events: none; }
   &.painting .token, &.pan-tool .token, &.pan-tool .wall-hit, &.terrain-painting .wall-hit { pointer-events: none; }
 }
 .terrain-layer, .fog-layer {
@@ -790,6 +972,33 @@ onBeforeUnmount(() => {
 .fog-layer { image-rendering: pixelated; }
 .terrain-swatch { display: block; width: 15px; height: 15px; border-radius: 3px; }
 .vision-layer { filter: blur(4px); }
+.walk-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; }
+.scene-point { position: absolute; transform: translate(-50%, -50%); z-index: 3; }
+.placement-cells { fill: #54d49a39; }
+.placement-hover { fill: #ffda6555; stroke: #ffde82; stroke-width: .07; }
+.placement-selected { fill: #75dff47a; stroke: #bcf6ff; stroke-width: .1; }
+.placement-ghost { opacity: .48; pointer-events: none; z-index: 3; }
+.placement-hover-invalid { fill: #b52f3c55; stroke: #ff848e; }
+.walk-cell { fill: #3ac8e544; stroke: #7ce5f0af; stroke-width: .035; }
+.walk-path { fill: none; stroke: #fff0a3; stroke-width: .12; stroke-linecap: round; stroke-linejoin: round; }
+.walk-destination { fill: #ffd87136; stroke: #ffde82; stroke-width: .07; }
+.attack-cell { fill: #e46e493a; stroke: #ffad788f; stroke-width: .035; }
+.skill-effect-cell { fill: #d74e9d88; stroke: #ffb0e4; stroke-width: .075; }
+.walk-confirm {
+  position: absolute;
+  z-index: 22;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  padding: 6px 8px;
+}
 .wall-layer {
   position: absolute;
   top: 0;
@@ -826,12 +1035,14 @@ onBeforeUnmount(() => {
   transition: transform 0.18s ease;
   touch-action: none;
   z-index: 1;
-  &.mine { cursor: grab; }
-  &.dragging { transition: none; cursor: grabbing; z-index: 5; opacity: 0.85; }
+  &.mine { cursor: pointer; }
   &.down .token-face, &.down .token-profile { filter: grayscale(1) brightness(0.5); }
   &.hidden { opacity: 0.55; }
   &.selected .token-face { box-shadow: 0 0 0 3px #f6c46a, 0 0 14px #f6c46a; }
   &.target .token-face { box-shadow: 0 0 0 3px #ff5252, 0 0 16px #ff5252; }
+  &.attack-eligible { cursor: crosshair; }
+  &.attack-eligible .token-face, &.attack-eligible .token-profile { outline: 2px solid #ffac6a; }
+  &.attack-eligible.target .token-face, &.attack-eligible.target .token-profile { outline-color: #ff5252; }
   &.current::after {
     content: '';
     position: absolute;
@@ -858,18 +1069,18 @@ onBeforeUnmount(() => {
 }
 .token-base {
   position: absolute;
-  left: 6%;
-  right: 6%;
-  bottom: 2px;
-  width: auto;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 88%;
   height: 36%;
   box-shadow: inset 0 -3px #0006, 0 2px 4px #0009;
 }
 .token-profile {
   position: absolute;
-  top: 2%;
+  bottom: 39%;
   left: 50%;
-  width: 70%;
+  width: 74%;
   aspect-ratio: 1;
   transform: translateX(-50%);
   display: grid;
@@ -885,6 +1096,7 @@ onBeforeUnmount(() => {
   cursor: pointer;
   box-shadow: 0 2px 4px #000a;
 }
+.cropped-area .top-cell .token-profile { bottom: 26%; }
 .token-profile img { width: 100%; height: 100%; display: block; object-fit: cover; }
 .hp-bar {
   position: absolute;

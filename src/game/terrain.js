@@ -1,6 +1,9 @@
 export const MAP_LIMITS = { cols: 120, rows: 100 }
 
 export const TERRAIN = {
+  difficult: { label: 'พื้นที่เดินยาก (ใช้ระยะ 2 ช่อง)', color: '#4676a1', shape: 'M3 7h18v2H3z M3 11h18v2H3z M3 15h18v2H3z' },
+  cover: { label: 'ที่กำบัง (+2 AC)', color: '#80603c', shape: 'M4 5h16v4h-2v5l-6 5-6-5V9H4z' },
+  blocked: { label: 'ช่องห้ามเดิน', color: '#9b3938', shape: 'M4 6l2-2 6 6 6-6 2 2-6 6 6 6-2 2-6-6-6 6-2-2 6-6Z' },
   forest: { label: 'ป่า', color: '#518450', shape: 'M12 3 6 12h4l-5 5h6v4h2v-4h6l-5-5h4Z' },
   water: { label: 'น้ำ', color: '#448baf', shape: 'M3 8q3-3 6 0t6 0 6 0v2q-3-3-6 0t-6 0-6 0zm0 6q3-3 6 0t6 0 6 0v2q-3-3-6 0t-6 0-6 0z' },
   sand: { label: 'ทราย', color: '#c69353', shape: 'M3 17q5-8 10-4 3 2 8 1v3Z M9 8h2v2H9z' },
